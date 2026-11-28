@@ -1,33 +1,33 @@
 {
   "schema_version": 3,
-  "generated_at": "2026-11-29T01:20:45+03:30",
+  "generated_at": "2026-11-29T01:25:46+03:30",
   "timezone": "Asia/Tehran",
   "nodes": {
     "esp32_1": {
       "name": "Room 1 • Hub",
       "online": true,
       "temperature": 26.9,
-      "humidity": 32.8,
-      "last_seen": "2026-11-29T01:20:39+03:30",
-      "latency_ms": 24,
-      "samples": 9392,
+      "humidity": 32.5,
+      "last_seen": "2026-11-29T01:25:42+03:30",
+      "latency_ms": 22,
+      "samples": 9422,
       "consecutive_failures": 0
     },
     "esp32_s3": {
       "name": "Room 2 • Sensor S3",
       "online": true,
       "temperature": 28.5,
-      "humidity": 25.9,
-      "last_seen": "2026-11-29T01:20:21+03:30",
-      "latency_ms": 1867,
-      "samples": 9234,
-      "consecutive_failures": 2
+      "humidity": 25.7,
+      "last_seen": "2026-11-29T01:25:38+03:30",
+      "latency_ms": 6122,
+      "samples": 9243,
+      "consecutive_failures": 1
     }
   },
   "server": {
-    "uptime_seconds": 95242,
-    "last_poll": "2026-11-29T01:20:45+03:30",
-    "last_publish": "2026-11-29T01:15:44+03:30",
+    "uptime_seconds": 95542,
+    "last_poll": "2026-11-29T01:25:46+03:30",
+    "last_publish": "2026-11-29T01:20:51+03:30",
     "publish_ok": true
   },
   "thresholds": {
