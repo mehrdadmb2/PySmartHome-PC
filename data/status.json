@@ -1,34 +1,34 @@
 {
   "schema_version": 3,
-  "generated_at": "2026-11-29T04:55:42+03:30",
+  "generated_at": "2026-11-29T05:05:44+03:30",
   "timezone": "Asia/Tehran",
   "nodes": {
     "esp32_1": {
       "name": "Room 1 • Hub",
       "online": true,
-      "temperature": 26.8,
+      "temperature": 26.9,
       "humidity": 29.7,
-      "last_seen": "2026-11-29T04:55:42+03:30",
-      "latency_ms": 31,
-      "samples": 10682,
+      "last_seen": "2026-11-29T05:05:44+03:30",
+      "latency_ms": 16,
+      "samples": 10742,
       "consecutive_failures": 0
     },
     "esp32_s3": {
       "name": "Room 2 • Sensor S3",
       "online": true,
       "temperature": 28.5,
-      "humidity": 22.4,
-      "last_seen": "2026-11-29T04:55:42+03:30",
+      "humidity": 22.3,
+      "last_seen": "2026-11-29T05:05:44+03:30",
       "latency_ms": 13,
-      "samples": 10500,
+      "samples": 10560,
       "consecutive_failures": 0
     }
   },
   "server": {
-    "uptime_seconds": 108139,
-    "last_poll": "2026-11-29T04:55:42+03:30",
-    "last_publish": "2026-11-29T04:50:48+03:30",
-    "publish_ok": true
+    "uptime_seconds": 108740,
+    "last_poll": "2026-11-29T05:05:44+03:30",
+    "last_publish": "2026-11-29T05:00:53+03:30",
+    "publish_ok": false
   },
   "thresholds": {
     "temperature_alert_c": 35.0
