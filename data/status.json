@@ -1,6 +1,6 @@
 {
   "schema_version": 3,
-  "generated_at": "2026-12-04T01:43:52+03:30",
+  "generated_at": "2026-12-04T01:48:52+03:30",
   "timezone": "Asia/Tehran",
   "nodes": {
     "esp32_1": {
@@ -8,9 +8,9 @@
       "online": true,
       "temperature": 24.7,
       "humidity": 42.7,
-      "last_seen": "2026-12-04T01:43:52+03:30",
-      "latency_ms": 20,
-      "samples": 1621,
+      "last_seen": "2026-12-04T01:48:52+03:30",
+      "latency_ms": 16,
+      "samples": 1651,
       "consecutive_failures": 0
     },
     "esp32_s3": {
@@ -18,17 +18,17 @@
       "online": true,
       "temperature": 26.8,
       "humidity": 36.9,
-      "last_seen": "2026-12-04T01:43:52+03:30",
-      "latency_ms": 13,
-      "samples": 1621,
+      "last_seen": "2026-12-04T01:48:52+03:30",
+      "latency_ms": 16,
+      "samples": 1651,
       "consecutive_failures": 0
     }
   },
   "server": {
-    "uptime_seconds": 16342,
-    "last_poll": "2026-12-04T01:43:52+03:30",
-    "last_publish": "2026-12-04T01:39:00+03:30",
-    "publish_ok": false
+    "uptime_seconds": 16642,
+    "last_poll": "2026-12-04T01:48:52+03:30",
+    "last_publish": "2026-12-04T01:44:00+03:30",
+    "publish_ok": true
   },
   "thresholds": {
     "temperature_alert_c": 35.0
