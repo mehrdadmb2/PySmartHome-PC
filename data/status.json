@@ -1,6 +1,6 @@
 {
   "schema_version": 3,
-  "generated_at": "2026-12-04T22:21:13+03:30",
+  "generated_at": "2026-12-04T22:26:16+03:30",
   "timezone": "Asia/Tehran",
   "nodes": {
     "esp32_1": {
@@ -8,27 +8,27 @@
       "online": true,
       "temperature": 24.9,
       "humidity": 39.5,
-      "last_seen": "2026-12-04T22:21:13+03:30",
-      "latency_ms": 17,
-      "samples": 181,
+      "last_seen": "2026-12-04T22:26:16+03:30",
+      "latency_ms": 65,
+      "samples": 211,
       "consecutive_failures": 0
     },
     "esp32_s3": {
       "name": "Room 2 • Sensor S3",
       "online": true,
-      "temperature": 29.0,
-      "humidity": 30.7,
-      "last_seen": "2026-12-04T22:21:13+03:30",
-      "latency_ms": 18,
-      "samples": 181,
+      "temperature": 29.1,
+      "humidity": 30.3,
+      "last_seen": "2026-12-04T22:26:16+03:30",
+      "latency_ms": 20,
+      "samples": 211,
       "consecutive_failures": 0
     }
   },
   "server": {
-    "uptime_seconds": 1811,
-    "last_poll": "2026-12-04T22:21:13+03:30",
-    "last_publish": "2026-12-04T22:16:18+03:30",
-    "publish_ok": false
+    "uptime_seconds": 2114,
+    "last_poll": "2026-12-04T22:26:16+03:30",
+    "last_publish": "2026-12-04T22:21:25+03:30",
+    "publish_ok": true
   },
   "thresholds": {
     "temperature_alert_c": 35.0
