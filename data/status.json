@@ -1,34 +1,34 @@
 {
   "schema_version": 3,
-  "generated_at": "2026-12-06T05:57:11+03:30",
+  "generated_at": "2026-12-06T06:07:11+03:30",
   "timezone": "Asia/Tehran",
   "nodes": {
     "esp32_1": {
       "name": "Room 1 • Hub",
       "online": true,
-      "temperature": 26.0,
-      "humidity": 33.1,
-      "last_seen": "2026-12-06T05:57:11+03:30",
-      "latency_ms": 24,
-      "samples": 3936,
+      "temperature": 25.8,
+      "humidity": 33.2,
+      "last_seen": "2026-12-06T06:07:11+03:30",
+      "latency_ms": 14,
+      "samples": 3990,
       "consecutive_failures": 0
     },
     "esp32_s3": {
       "name": "Room 2 • Sensor S3",
       "online": true,
       "temperature": 28.2,
-      "humidity": 25.8,
-      "last_seen": "2026-12-06T05:57:11+03:30",
-      "latency_ms": 14,
-      "samples": 3814,
+      "humidity": 25.7,
+      "last_seen": "2026-12-06T06:07:11+03:30",
+      "latency_ms": 13,
+      "samples": 3868,
       "consecutive_failures": 0
     }
   },
   "server": {
-    "uptime_seconds": 39850,
-    "last_poll": "2026-12-06T05:57:11+03:30",
-    "last_publish": "2026-12-06T05:52:20+03:30",
-    "publish_ok": true
+    "uptime_seconds": 40450,
+    "last_poll": "2026-12-06T06:07:11+03:30",
+    "last_publish": "2026-12-06T06:02:11+03:30",
+    "publish_ok": false
   },
   "thresholds": {
     "temperature_alert_c": 35.0
