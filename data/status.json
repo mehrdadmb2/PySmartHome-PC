@@ -1,33 +1,33 @@
 {
-  "generated_at": "2026-12-25T14:56:39+03:30",
+  "generated_at": "2026-12-25T15:01:46+03:30",
   "nodes": {
     "esp32_1": {
       "consecutive_failures": 0,
       "humidity": 40.0,
-      "last_seen": "2026-12-25T14:56:39+03:30",
-      "latency_ms": 21,
+      "last_seen": "2026-12-25T15:01:46+03:30",
+      "latency_ms": 19,
       "name": "Room 1 • Hub",
       "online": true,
-      "samples": 10,
+      "samples": 14,
       "temperature": 25.1
     },
     "esp32_s3": {
       "consecutive_failures": 0,
-      "humidity": 29.3,
-      "last_seen": "2026-12-25T14:56:39+03:30",
-      "latency_ms": 32,
+      "humidity": 29.5,
+      "last_seen": "2026-12-25T15:01:46+03:30",
+      "latency_ms": 41,
       "name": "Room 2 • Sensor S3",
       "online": true,
-      "samples": 10,
-      "temperature": 28.0
+      "samples": 14,
+      "temperature": 27.8
     }
   },
   "schema_version": 4,
   "server": {
-    "last_poll": "2026-12-25T14:56:39+03:30",
-    "last_publish": "2026-12-25T14:56:38+03:30",
+    "last_poll": "2026-12-25T15:01:46+03:30",
+    "last_publish": "2026-12-25T15:01:15+03:30",
     "publish_ok": true,
-    "uptime_seconds": 608943
+    "uptime_seconds": 609250
   },
   "thresholds": {
     "temperature_alert_c": 35.0
