@@ -20,7 +20,7 @@ def test_health_has_version_and_timezone(client):
     data = response.get_json()
     assert data["ok"] is True
     assert data["timezone"] == "Asia/Tehran"
-    assert data["version"] == "4.6.0"
+    assert data["version"] == "4.7.0"
 
 
 def test_sensor_payload_accepts_supported_firmware_keys():
@@ -127,6 +127,7 @@ def test_market_snapshot_validator_accepts_compact_schema():
     normalized = server.validate_market_snapshot(payload)
     assert normalized["usd_toman"] == 1_000_000
     assert normalized["gold_stale"] is True
+    assert normalized["source_timestamp"] == payload["updated_at"]
     assert "ignored_extra" not in normalized
 
 
@@ -251,88 +252,6 @@ def test_market_endpoint_marks_old_source_as_stale(client, monkeypatch):
     assert result["gold_stale"] is True
 
 
-def test_compact_market_normalizer_uses_provider_timestamp_not_fetch_timestamp(monkeypatch):
-    monkeypatch.setattr(server, "MARKET_MAX_AGE_SECONDS", 1200)
-    now = server.dt.datetime.now(server.dt.timezone.utc)
-    payload = {
-        "v": 1,
-        "updated_at": now.isoformat().replace("+00:00", "Z"),
-        "source_timestamp": (now - server.dt.timedelta(hours=2)).isoformat().replace("+00:00", "Z"),
-        "usd_toman": 1_000_000,
-        "gold18k_toman": 50_000_000,
-        "usd_stale": False,
-        "gold_stale": False,
-    }
-    normalized = server._normalize_market_document(payload)
-    assert normalized["usd_stale"] is True
-    assert normalized["gold_stale"] is True
-
-
-def test_market_refresh_skips_stale_compact_mirror_and_uses_fresh_fallback(monkeypatch):
-    import json
-    now = server.dt.datetime.now(server.dt.timezone.utc)
-    stale = {
-        "v": 1,
-        "updated_at": now.isoformat().replace("+00:00", "Z"),
-        "source_timestamp": (now - server.dt.timedelta(hours=2)).isoformat().replace("+00:00", "Z"),
-        "usd_toman": 900_000,
-        "gold18k_toman": 45_000_000,
-        "usd_stale": False,
-        "gold_stale": False,
-    }
-    fresh = {
-        "v": 1,
-        "updated_at": now.isoformat().replace("+00:00", "Z"),
-        "source_timestamp": now.isoformat().replace("+00:00", "Z"),
-        "usd_toman": 1_000_000,
-        "gold18k_toman": 50_000_000,
-        "usd_stale": False,
-        "gold_stale": False,
-    }
-    class FakeResponse:
-        def __init__(self, value):
-            raw = json.dumps(value, separators=(",", ":")).encode()
-            self.headers = {"Content-Length": str(len(raw))}
-            self.raw = io.BytesIO(raw)
-        def __enter__(self): return self
-        def __exit__(self, *_args): return False
-        def raise_for_status(self): return None
-
-    calls = []
-    def fake_get(url, *args, **kwargs):
-        calls.append(url)
-        return FakeResponse(stale if len(calls) == 1 else fresh)
-
-    monkeypatch.setattr(server, "MARKET_SOURCE_URLS", ("https://stale.invalid/esp32.json", "https://fresh.invalid/esp32.json"))
-    monkeypatch.setattr(server.requests, "get", fake_get)
-    assert server.refresh_market_snapshot_once() is True
-    assert len(calls) == 2
-    assert server.market_snapshot["usd_toman"] == 1_000_000
-    assert server.market_snapshot_source == "https://fresh.invalid/esp32.json"
-
-
-def test_market_health_and_diagnostics_expose_true_source_age(client, monkeypatch):
-    now = server.dt.datetime.now(server.dt.timezone.utc)
-    payload = {
-        "v": 1,
-        "updated_at": now.isoformat().replace("+00:00", "Z"),
-        "source_timestamp": (now - server.dt.timedelta(hours=1)).isoformat().replace("+00:00", "Z"),
-        "usd_toman": 1_000_000,
-        "gold18k_toman": 50_000_000,
-        "usd_stale": False,
-        "gold_stale": False,
-    }
-    monkeypatch.setattr(server, "market_snapshot", payload)
-    monkeypatch.setattr(server, "market_snapshot_fetched_at", server.time.time())
-    health = client.get("/api/health").get_json()
-    diagnostics = client.get("/api/diagnostics").get_json()
-    assert health["market_is_stale"] is True
-    assert health["market_source_age_seconds"] >= 3590
-    assert diagnostics["market_is_stale"] is True
-    assert diagnostics["market_source_age_seconds"] >= 3590
-    assert diagnostics["market_proxy_age_seconds"] <= 2
-
-
 def test_market_refresh_keeps_last_good_cache_on_failure(monkeypatch):
     old_payload = {
         "v": 1,
@@ -382,7 +301,9 @@ def test_market_refresh_updates_cache_from_small_json(monkeypatch):
 
     monkeypatch.setattr(server.requests, "get", lambda *args, **kwargs: FakeResponse())
     assert server.refresh_market_snapshot_once() is True
-    assert server.market_snapshot == payload
+    assert server.market_snapshot["usd_toman"] == payload["usd_toman"]
+    assert server.market_snapshot["gold18k_toman"] == payload["gold18k_toman"]
+    assert server.market_snapshot["source_timestamp"] == payload["updated_at"]
     assert server.market_snapshot_fetched_at > 0
 
 
@@ -438,7 +359,7 @@ def test_esp32_market_fetch_is_recorded_in_server_log(client, monkeypatch):
     }
     monkeypatch.setattr(server, "market_snapshot", payload)
     monkeypatch.setattr(server, "market_snapshot_fetched_at", server.time.time())
-    response = client.get("/api/market", headers={"User-Agent": "PySmartHome-PC/4.6.0 ESP32-market-client"})
+    response = client.get("/api/market", headers={"User-Agent": "PySmartHome-PC/4.7.0 ESP32-market-client"})
     assert response.status_code == 200
     logs = client.get("/api/logs?after=0&limit=1000").get_json()["logs"]
     assert any(row["category"] == "MARKET" and "Market snapshot served" in row["message"] for row in logs)
@@ -469,7 +390,7 @@ def test_market_endpoint_logs_sensor_fetch_success(client, monkeypatch):
     monkeypatch.setattr(server, "market_snapshot", payload)
     monkeypatch.setattr(server, "market_snapshot_fetched_at", server.time.time())
     before = server.log_buffer.snapshot()["latest_id"]
-    response = client.get("/api/market", headers={"User-Agent": "PySmartHome-PC/4.6.0 ESP32-market-client"})
+    response = client.get("/api/market", headers={"User-Agent": "PySmartHome-PC/4.7.0 ESP32-market-client"})
     assert response.status_code == 200
     assert server.runtime["market_sensor_requests"] >= 1
     assert server.runtime["market_sensor_successes"] >= 1
@@ -481,8 +402,63 @@ def test_market_endpoint_logs_sensor_fetch_when_cache_is_unavailable(client, mon
     monkeypatch.setattr(server, "market_snapshot", None)
     monkeypatch.setattr(server, "market_snapshot_error", "source unavailable")
     before = server.log_buffer.snapshot()["latest_id"]
-    response = client.get("/api/market", headers={"User-Agent": "PySmartHome-PC/4.6.0 ESP32-market-client"})
+    response = client.get("/api/market", headers={"User-Agent": "PySmartHome-PC/4.7.0 ESP32-market-client"})
     assert response.status_code == 503
     assert server.runtime["market_sensor_failures"] >= 1
     entries = server.log_buffer.snapshot(after_id=before)["logs"]
     assert any("Market snapshot unavailable to" in item["message"] for item in entries)
+
+
+def test_market_snapshot_uses_upstream_source_timestamp_not_download_time(monkeypatch):
+    monkeypatch.setattr(server, "MARKET_MAX_SOURCE_AGE_SECONDS", 1200)
+    payload = {
+        "v": 1,
+        "updated_at": server.dt.datetime.now(server.dt.timezone.utc).isoformat().replace("+00:00", "Z"),
+        "source_timestamp": (server.dt.datetime.now(server.dt.timezone.utc) - server.dt.timedelta(hours=3)).isoformat().replace("+00:00", "Z"),
+        "usd_toman": 100000,
+        "gold18k_toman": 20000000,
+        "usd_stale": False,
+        "gold_stale": False,
+    }
+    normalized = server.validate_market_snapshot(payload)
+    assert normalized["usd_stale"] is True
+    assert normalized["gold_stale"] is True
+    assert normalized["source_age_seconds"] >= 3 * 3600 - 5
+
+
+def test_market_refresh_rejects_stale_primary_and_uses_fresh_fallback(monkeypatch):
+    import json
+    now = server.dt.datetime.now(server.dt.timezone.utc)
+    stale = {
+        "v": 1,
+        "updated_at": now.isoformat().replace("+00:00", "Z"),
+        "source_timestamp": (now - server.dt.timedelta(hours=2)).isoformat().replace("+00:00", "Z"),
+        "usd_toman": 100000,
+        "gold18k_toman": 20000000,
+        "usd_stale": False,
+        "gold_stale": False,
+    }
+    fresh = {
+        "dollarPrice": 2900000,
+        "gold18K": 249000000,
+        "timestamp": now.isoformat().replace("+00:00", "Z"),
+        "derivedStale": {"dollar": False, "gold18K": False},
+    }
+    calls = []
+    class FakeResponse:
+        def __init__(self, value):
+            raw = json.dumps(value).encode("utf-8")
+            self.headers = {"Content-Length": str(len(raw))}
+            self.raw = io.BytesIO(raw)
+        def __enter__(self): return self
+        def __exit__(self, *_args): return False
+        def raise_for_status(self): return None
+    def fake_get(url, **kwargs):
+        calls.append(url)
+        return FakeResponse(stale if len(calls) == 1 else fresh)
+    monkeypatch.setattr(server, "MARKET_SOURCE_URLS", ["https://primary.invalid/market.json", "https://fallback.invalid/latest.json"])
+    monkeypatch.setattr(server.requests, "get", fake_get)
+    assert server.refresh_market_snapshot_once() is True
+    assert calls == ["https://primary.invalid/market.json", "https://fallback.invalid/latest.json"]
+    assert server.market_snapshot["usd_toman"] == 290000
+    assert server.market_snapshot["usd_stale"] is False

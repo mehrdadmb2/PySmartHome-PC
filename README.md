@@ -33,7 +33,7 @@
 - A process-level `PYSMART_GITHUB_TOKEN` takes precedence over `.env`. On PowerShell, check whether one is set with `Test-Path Env:PYSMART_GITHUB_TOKEN`; remove the current-shell override with `Remove-Item Env:PYSMART_GITHUB_TOKEN` if appropriate.
 - `403`: for a fine-grained token, select `mehrdadmb2/PySmartHome-PC` and grant `Contents: Read and write`.
 - Run `python tools/check_github_access.py` for a read-only token and repository check. It never prints the token and does not change repository contents.
-- After an authentication failure, cloud sync pauses until the credential is changed and the server restarted. Local sensor polling and disk writes continue; the five-minute path resumes with the active-day files, and the next scheduled 24-hour audit reconciles retained historical files.
+- After an authentication failure, cloud sync pauses until the credential is changed and the server restarted. Local sensor polling and disk writes continue; the next successful sync reconciles all retained historical files.
 
 
 ---
@@ -76,19 +76,18 @@ The project intentionally separates sensor firmware from the dashboard and serve
 - **Static-site compatible:** the public dashboard reads committed files and does not need a GitHub token in browser code.
 - **Extendable:** the JSON sensor endpoint is intentionally simple and the API/data formats are documented.
 
-## Latest runtime update (4.6.0)
+## Latest runtime update (4.7.0)
 
 - Sensor collection runs every **10 seconds**. The server log records successful sensor reads and poll errors.
-- The **5-minute** GitHub publication reads/merges only the two current Iran-day sensor CSVs (one per active board), the current status snapshot, and the manifest metadata needed to preserve history. Historical CSV blobs are not downloaded, merged, rewritten, or uploaded during this fast path. Full historical validation and repair run only in the separate **24-hour** audit worker.
-- The active-day publisher fails closed if the remote history manifest is missing/corrupt and historic files cannot be safely represented; it never replaces the historical manifest with a partial one. The commit log reports `active_day` versus `full_history` scope.
-- A fast publish has a five-minute start-to-start target and does not overlap another operation. If a cycle takes longer, the next run starts only after the current cycle releases its lock.
+- GitHub reconciliation runs every **5 minutes**, publishes the current Iran-day CSV files with a required-file verification step, and records the exact files included in each successful transaction. A failed or unverified transaction never advances the successful-sync clock.
 - GitHub Pages checks the age of the **last confirmed publish marker** and the newest sensor sample independently. Missing timestamps, stale samples, and future/clock-skewed timestamps are shown as unverified, delayed, or stale instead of being presented as fresh. Data fetches use unique query keys to avoid serving an old cached CSV/JSON copy.
-- A future-dated `status.json` is rejected by the reconciliation layer, so an old timestamp cannot win the status-file merge over a current snapshot.
+- A future-dated `status.json` is rejected by the reconciliation layer, so an old timestamp cannot win the status-file merge over a current snapshot. If the remote status file is corrupt and no manifest backup exists, a valid local status file is preserved rather than discarded.
 - The local 24-hour integrity auditor remains independent of GitHub. Sensor writes, GitHub sync, market data refresh, and integrity audit are separate workers.
-- ESP32 `/api/market` requests are logged individually, including stale-cache and unavailable-cache responses. Market freshness is calculated from the provider's `source_timestamp`, not the PC fetch/JSON generation time; `/api/health` and `/api/diagnostics` expose source age separately from local cache age. Compact stale mirrors are skipped in favor of later live fallback providers.
+- ESP32 `/api/market` requests are logged individually, including stale-cache and unavailable-cache responses. The server-log console groups sensor, market, sync, and audit events and supports filtering and CSV export.
+- Market freshness is measured from the upstream ArzPulse `source_timestamp`, never from the time the PC or GitHub Action downloaded the file. A stale primary PySmartHome snapshot is rejected and the PC continues to ArzPulse fallback origins. The GitHub market workflow has a five-minute safety schedule plus event-driven dispatch; GitHub Pages displays the compact prices and source age instead of an empty local-only panel.
 - When applying an update to an existing installation, retain its `data/`, `.env`, and `config.txt` files. The release overlay deliberately excludes personal credentials and live data.
 
-See [the Persian 4.6.0 upgrade guide](UPDATE_4.6.0_FA.md) for safe upgrade steps.
+See [the Persian 4.7.0 upgrade guide](UPDATE_4.7.0_FA.md) for safe upgrade steps.
 
 ## Capabilities
 
@@ -108,7 +107,7 @@ See [the Persian 4.6.0 upgrade guide](UPDATE_4.6.0_FA.md) for safe upgrade steps
 
 ### Resilient local ↔ GitHub data recovery
 
-- Reconciles the **entire local history** in the separate 24-hour full audit, including missed days after multi-day network outages. Normal five-minute publication is deliberately scoped to the current Iran day only.
+- Reconciles the **entire local history**, including missed days after multi-day network outages; it does not depend on today’s file or a one-file-per-day upload trigger.
 - Merges valid sensor rows from both sides, de-duplicates identical measurements, preserves distinct readings even when timestamps match, and validates all supported JSON data.
 - Uses a SHA-256 manifest with Git blob recovery references to detect missing files and silent truncation/replacement. A daily GitHub Action repairs the repository from its own Git history; the local PC service repairs and republishes when connectivity returns.
 - Sends all changed files and the manifest in one Git commit, retries transient failures and branch races, and never blocks sensor polling while GitHub is unavailable.
@@ -243,7 +242,7 @@ That file contains no charts, history, other coins, or calculation inputs. The A
 
 ### PC proxy and firmware network isolation
 
-The Python service refreshes the compact snapshot every 300 seconds by default, aligned with the GitHub Action schedule. It validates the version, price values, timestamp, and 512-byte limit before replacing the in-memory cache. On first launch it seeds the cache from the checked-in `market/esp32.json`; afterward, a failed fetch preserves the last good snapshot in memory and in `data/market_snapshot_cache.json`, including across PC restarts. The source order is GitHub Contents API for the exact file, Raw GitHub, jsDelivr, then ArzPulse API/raw/CDN/Pages as an emergency PC-side extractor. The PC uses bounded connect/read timeouts, source-by-source fallback and exponential retry backoff, and marks old snapshots stale. The local endpoint `/api/market` returns the validated cache; `/api/health` and `/api/diagnostics` report proxy readiness, chosen source, cache age, and the last proxy error.
+The Python service refreshes the compact snapshot every 300 seconds. A downloaded snapshot is not considered fresh merely because it was fetched recently: `source_timestamp` is validated independently from `updated_at`, and a stale primary snapshot is rejected so the proxy can continue to the ArzPulse origins. The GitHub Action has a five-minute scheduled safety trigger in addition to the upstream dispatch event. On first launch it seeds the cache from the checked-in `market/esp32.json`; afterward, a failed fetch preserves the last good snapshot in memory and in `data/market_snapshot_cache.json`, including across PC restarts. The source order is GitHub Contents API for the exact file, Raw GitHub, jsDelivr, then ArzPulse API/raw/CDN/Pages as an emergency PC-side extractor. The PC uses bounded connect/read timeouts, source-by-source fallback and exponential retry backoff, and marks old snapshots stale. The local endpoint `/api/market` returns the validated cache; `/api/health` and `/api/diagnostics` report proxy readiness, chosen source, upstream source age, last attempt, consecutive failures, and the last proxy error. GitHub Pages also reads `market/esp32.json` and `market/status.json` directly and marks old values stale.
 
 The ESP32 makes a plain HTTP request to the PC over the trusted home LAN. That request runs in a low-priority FreeRTOS task pinned to the network core—not inside `loop()`. The task uses a fixed 384-byte ArduinoJson document, rejects unexpectedly large responses, applies short connection/read timeouts, and retries with backoff (30 seconds up to five minutes). It does not establish TLS, perform currency conversion, or parse the full ArzPulse JSON. The last good values remain in memory during temporary failures. The board compares the snapshot's `updated_at` marker before refreshing its freshness timer, so repeatedly receiving an unchanged old cache does not make stale prices look fresh.
 
@@ -461,6 +460,7 @@ Environment variables override built-in defaults. A `.env` file in the project/e
 | `PYSMART_MARKET_SOURCE_URL` | GitHub Contents API file URL | Compact market snapshot source fetched by the PC; raw/CDN/ArzPulse origins are fallbacks |
 | `PYSMART_MARKET_REFRESH_SECONDS` | `300` | PC market-cache refresh interval (aligned with the five-minute Action) |
 | `PYSMART_MARKET_HTTP_TIMEOUT` | `5` | PC market-fetch timeout |
+| `PYSMART_MARKET_MAX_SOURCE_AGE_SECONDS` | `1200` | Maximum accepted age of the upstream ArzPulse timestamp; older values are rejected and marked stale |
 | `PYSMART_TEMP_ALERT` | `35` | Temperature alert threshold in °C |
 | `PYSMART_GITHUB_USER` | `mehrdadmb2` | GitHub owner |
 | `PYSMART_GITHUB_REPO` | `PySmartHome-PC` | Repository to publish to |

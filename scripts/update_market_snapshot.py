@@ -29,7 +29,7 @@ SOURCE_URLS = (
     "https://mehrdadmb2.github.io/ArzPulse/data/latest.json",
 )
 MAX_SOURCE_AGE = timedelta(minutes=20)
-USER_AGENT = "PySmartHome-PC-MarketSnapshot/4.6.0 (+https://github.com/mehrdadmb2/PySmartHome-PC)"
+USER_AGENT = "PySmartHome-PC-MarketSnapshot/4.7.0 (+https://github.com/mehrdadmb2/PySmartHome-PC)"
 
 
 def parse_timestamp(value: Any) -> datetime | None:
@@ -132,6 +132,7 @@ def build_outputs(payload: dict[str, Any], now: datetime | None = None) -> dict[
         "v": 1,
         "updated_at": generated_at,
         "source_timestamp": source_timestamp,
+        "source_age_seconds": max(0, int((current - source_datetime).total_seconds())),
         "usd_toman": dollar_toman,
         "gold18k_toman": gold_toman,
         "usd_stale": dollar_stale,
@@ -202,14 +203,27 @@ def download_source() -> dict[str, Any]:
                 # Validate fields before accepting this origin.
                 positive_decimal(value.get("dollarPrice"), "dollarPrice")
                 positive_decimal(value.get("gold18K"), "gold18K")
-                if parse_timestamp(value.get("timestamp")) is None:
+                source_time = parse_timestamp(value.get("timestamp"))
+                if source_time is None:
                     raise RuntimeError("missing/invalid source timestamp")
-                print(f"Source OK: {source_url} (attempt {attempt}/3)")
+                now_utc = datetime.now(timezone.utc)
+                source_age = (now_utc - source_time).total_seconds()
+                if source_age < -300 or source_age > MAX_SOURCE_AGE.total_seconds():
+                    raise RuntimeError(f"stale or future-dated source timestamp (age={int(source_age)}s)")
+                flags = value.get("derivedStale") if isinstance(value.get("derivedStale"), dict) else {}
+                if flags.get("dollar") is not False or flags.get("gold18K") is not False:
+                    raise RuntimeError("ArzPulse marks one or more required prices stale")
+                print(f"Source OK: {source_url} (attempt {attempt}/3, source-age={int(source_age)}s)")
                 return value
             except Exception as exc:
                 host = source_url.split("/")[2]
                 failures.append(f"{host} attempt {attempt}/3: {type(exc).__name__}: {exc}")
                 print(f"Source failed: {host} attempt {attempt}/3: {type(exc).__name__}: {exc}", file=sys.stderr)
+                # A stale timestamp is a property of the origin's content, not
+                # a transient transport failure. Skip its remaining retries and
+                # move directly to the next independent mirror.
+                if isinstance(exc, RuntimeError) and ("stale or future-dated" in str(exc) or "marks one or more required prices stale" in str(exc)):
+                    break
                 if attempt < 3:
                     time.sleep(min(8, attempt * 2))
     details = " | ".join(failures[-8:])

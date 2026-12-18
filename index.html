@@ -17,7 +17,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Vazirmatn:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=4.6.0">
+  <link rel="stylesheet" href="style.css?v=4.7.0">
 </head>
 <body>
   <div class="app-shell" id="app-shell">
@@ -150,7 +150,7 @@
     <section class="market-control glass-panel" id="energy" aria-labelledby="market-title">
       <div class="section-heading market-heading">
         <div><span class="eyebrow">MARKET DATA / RATE-LIMIT SAFE</span><h3 id="market-title">Market proxy monitor</h3>
-        <p class="heading-note">Server-side refresh is locked to a five-minute interval. Dashboard checks only the local cache.</p></div>
+        <p class="heading-note">Local server refreshes every five minutes; GitHub Pages validates the published source timestamp and marks old prices as stale.</p></div>
         <span class="market-state-badge" id="market-state-badge" data-state="unknown">CHECKING</span>
       </div>
       <div class="market-metrics">
@@ -334,7 +334,7 @@
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@2.2.0/dist/chartjs-plugin-zoom.min.js"></script>
   <script src="bg.js" defer></script>
-  <script src="app.js?v=4.6.0" defer></script>
+  <script src="app.js?v=4.7.0" defer></script>
   <script src="analytics-loader.js" defer></script>
 </body>
 </html>

@@ -143,13 +143,14 @@ HTTP_TIMEOUT = env_int("PYSMART_HOME_HTTP_TIMEOUT", 4, 1, 60)
 # Market providers are deliberately contacted no more than once every five minutes.
 # This is a fixed safety interval; sensor polling remains independent.
 MARKET_REFRESH_SECONDS = 300
+MARKET_MAX_SOURCE_AGE_SECONDS = env_int("PYSMART_MARKET_MAX_SOURCE_AGE_SECONDS", 1200, 60, 86400)
 MARKET_HTTP_TIMEOUT = env_int("PYSMART_MARKET_HTTP_TIMEOUT", 5, 3, 20)
 MARKET_CONNECT_TIMEOUT = env_int("PYSMART_MARKET_CONNECT_TIMEOUT", 2, 1, 10)
 MARKET_MAX_AGE_SECONDS = env_int("PYSMART_MARKET_MAX_AGE_SECONDS", 1200, 60, 86400)
 # The primary endpoint is GitHub's Contents API for the exact compact file.
-# The configured preference is tried first; the default is the raw compact file.
-# GitHub Contents API/CDN and direct ArzPulse feeds remain bounded fallbacks.
-# Every URL targets a *file*, never a /tree/ directory.
+# It is intentionally first: the PC's GitHub Contents API sync already uses
+# api.github.com, while raw.githubusercontent.com may be blocked or slow on
+# some networks. Each fallback still targets a *file*, never a /tree/ directory.
 MARKET_API_URL = "https://api.github.com/repos/mehrdadmb2/PySmartHome-PC/contents/market/esp32.json?ref=main"
 MARKET_SOURCE_URL = os.getenv(
     "PYSMART_MARKET_SOURCE_URL",
@@ -585,7 +586,7 @@ def read_samples(board: str, date_value: str) -> list[dict[str, Any]]:
 # without sharing mutable requests.Session state with each other or GitHub sync.
 sensor_sessions = {board: requests.Session() for board in BOARDS}
 for _sensor_session in sensor_sessions.values():
-    _sensor_session.headers.update({"User-Agent": "PySmartHome-PC/4.6.0"})
+    _sensor_session.headers.update({"User-Agent": "PySmartHome-PC/4.7.0"})
 github_session = requests.Session()
 
 
@@ -678,7 +679,7 @@ def github_sync_status() -> dict[str, Any]:
         "enabled": github_enabled(),
         "repository": f"{GITHUB_USER}/{GITHUB_REPO}",
         "branch": GITHUB_BRANCH,
-        "strategy": "5-minute active-day publish + 24-hour full-history audit/repair",
+        "strategy": "two-way-merge + SHA-256 manifest + atomic Git commit",
         "interval_seconds": PUBLISH_INTERVAL,
         "credentials_configured": github_enabled(),
         "credential_source": GITHUB_TOKEN_SOURCE,
@@ -694,15 +695,6 @@ def build_status_snapshot() -> dict[str, Any]:
     checked by the browser; it is never treated as proof of live sensor health.
     """
     sync_state = github_sync_status()
-    now_epoch = time.time()
-    for marker_name in ("last_success_at", "last_attempt_at", "last_full_audit_at"):
-        marker_epoch = _utc_epoch(sync_state.get(marker_name))
-        if marker_epoch is not None and marker_epoch > now_epoch + 60:
-            logger.warning(
-                "Ignoring future-dated sync marker • field=%s • value=%s • clock/status must be verified",
-                marker_name, sync_state.get(marker_name), extra={"category": "SYNC"},
-            )
-            sync_state[marker_name] = None
     generated_at = iso_now()
     active_day = today().isoformat()
     active_day_files: dict[str, dict[str, Any]] = {}
@@ -758,7 +750,6 @@ def build_status_snapshot() -> dict[str, Any]:
                 "publish_ok": runtime["last_publish_ok"],
                 "last_sync_attempt_at": runtime.get("last_sync_attempt_at"),
                 "last_successful_sync_at": sync_state.get("last_success_at"),
-                "last_sync_scope": sync_state.get("last_sync_scope", "unknown"),
                 "last_sync_error": runtime.get("last_sync_error") or sync_state.get("last_error"),
                 "last_sync_duration_seconds": runtime.get("last_sync_duration_seconds"),
                 "sync_in_progress": runtime.get("sync_in_progress", False),
@@ -797,13 +788,8 @@ def publish_to_github_once(deep_audit: bool = False) -> bool:
     # Acquire ownership before marking the worker active. A manual click/API
     # request must never clear the status of a sync already running in the
     # background worker.
-    acquired = sync_lock.acquire(timeout=180) if deep_audit else sync_lock.acquire(blocking=False)
-    if not acquired:
-        logger.warning(
-            "GitHub sync cycle skipped • another reconciliation still owns the sync lock%s",
-            " after 180s audit wait" if deep_audit else "",
-            extra={"category": "SYNC"},
-        )
+    if not sync_lock.acquire(blocking=False):
+        logger.warning("GitHub sync cycle skipped • another reconciliation still owns the sync lock", extra={"category": "SYNC"})
         return False
 
     with state_lock:
@@ -855,12 +841,7 @@ def publish_to_github_once(deep_audit: bool = False) -> bool:
             "Preparing repository transaction • managed files include %s current-day sensor file(s)",
             len(required_files), extra={"category": "SYNC"},
         )
-        result = github_sync_engine().sync_once(
-            deep_audit=deep_audit,
-            required_files=required_files,
-            daily_only=not deep_audit,
-            active_day=active_day,
-        )
+        result = github_sync_engine().sync_once(deep_audit=deep_audit, required_files=required_files)
         ok = bool(result.get("ok"))
         state_payload = result.get("state") if isinstance(result.get("state"), dict) else {}
         completed_at = iso_now()
@@ -882,17 +863,15 @@ def publish_to_github_once(deep_audit: bool = False) -> bool:
                 "full_audit": bool(deep_audit),
                 "verified_required_files": list(result.get("verified_required_files") or []),
                 "published_paths": list(result.get("published_paths") or []),
-                "sync_scope": result.get("sync_scope", "full_history" if deep_audit else "active_day"),
             }
             if deep_audit:
                 runtime["last_full_audit_at"] = result.get("last_full_audit_at") or runtime.get("last_full_audit_at")
         if ok:
             logger.info(
-                "GitHub sync SUCCESS • upload=%s download=%s merge=%s repair=%s • verified today=%s • scope=%s • commit=%s • duration=%.1fs%s",
+                "GitHub sync SUCCESS • upload=%s download=%s merge=%s repair=%s • verified today=%s • commit=%s • duration=%.1fs%s",
                 result.get("uploaded", 0), result.get("downloaded", 0),
                 result.get("merged", 0), result.get("recovered", 0),
                 ", ".join(result.get("verified_required_files") or []) or "no current-day CSV available yet",
-                result.get("sync_scope", "full_history" if deep_audit else "active_day"),
                 str(result.get("commit_sha") or "no changes")[:12], time.monotonic() - sync_started,
                 " • full audit passed" if deep_audit else "",
                 extra={"category": "AUDIT" if deep_audit else "SYNC"},
@@ -941,17 +920,21 @@ def validate_market_snapshot(payload: Any) -> dict[str, Any]:
     except ValueError as exc:
         raise ValueError("invalid updated_at") from exc
     normalized["updated_at"] = updated_at
-    source_timestamp = payload.get("source_timestamp")
-    if source_timestamp is not None:
-        if not isinstance(source_timestamp, str) or len(source_timestamp) < 10 or len(source_timestamp) > 40:
-            raise ValueError("invalid source_timestamp")
-        try:
-            dt.datetime.fromisoformat(source_timestamp.replace("Z", "+00:00"))
-        except ValueError as exc:
-            raise ValueError("invalid source_timestamp") from exc
-        normalized["source_timestamp"] = source_timestamp
-    normalized["usd_stale"] = bool(payload.get("usd_stale", True))
-    normalized["gold_stale"] = bool(payload.get("gold_stale", True))
+    source_timestamp = payload.get("source_timestamp") or updated_at
+    if not isinstance(source_timestamp, str) or len(source_timestamp) < 10 or len(source_timestamp) > 40:
+        raise ValueError("invalid source_timestamp")
+    try:
+        source_dt = _parse_market_datetime(source_timestamp)
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise ValueError("invalid source_timestamp") from exc
+    now_utc = dt.datetime.now(dt.timezone.utc)
+    source_age = int((now_utc - source_dt).total_seconds())
+    clock_skew = source_age < -60
+    source_stale = source_age > MARKET_MAX_SOURCE_AGE_SECONDS or clock_skew
+    normalized["source_timestamp"] = source_timestamp
+    normalized["source_age_seconds"] = max(0, source_age)
+    normalized["usd_stale"] = bool(payload.get("usd_stale", True)) or source_stale
+    normalized["gold_stale"] = bool(payload.get("gold_stale", True)) or source_stale
     return normalized
 
 
@@ -987,47 +970,6 @@ def _parse_market_datetime(value: Any) -> dt.datetime:
     return parsed.astimezone(dt.timezone.utc)
 
 
-def _market_source_age_seconds(payload: Any) -> int | None:
-    """Age of the actual provider observation, not the time we fetched its JSON."""
-    if not isinstance(payload, dict):
-        return None
-    stamp = payload.get("source_timestamp") or payload.get("updated_at")
-    try:
-        age = (dt.datetime.now(dt.timezone.utc) - _parse_market_datetime(stamp)).total_seconds()
-        if not math.isfinite(age):
-            return None
-        return int(age)
-    except (TypeError, ValueError, OverflowError, OSError):
-        return None
-
-
-def _market_is_stale(payload: Any, source_age_seconds: int | None = None) -> bool:
-    """Treat source age, clock skew and provider flags as independent stale signals."""
-    if not isinstance(payload, dict):
-        return True
-    age = _market_source_age_seconds(payload) if source_age_seconds is None else source_age_seconds
-    return bool(
-        payload.get("usd_stale", True)
-        or payload.get("gold_stale", True)
-        or age is None
-        or age > MARKET_MAX_AGE_SECONDS
-        or age < -300
-    )
-
-
-def _market_status_fields(payload: dict[str, Any] | None, fetched_at: float) -> dict[str, Any]:
-    """Shared, truthful market freshness metadata for health and diagnostics APIs."""
-    source_age = _market_source_age_seconds(payload)
-    return {
-        "market_proxy_age_seconds": max(0, int(time.time() - fetched_at)) if fetched_at else None,
-        "market_source_age_seconds": source_age,
-        "market_is_stale": _market_is_stale(payload, source_age),
-        "market_usd_stale": bool(payload.get("usd_stale", True)) if isinstance(payload, dict) else True,
-        "market_gold_stale": bool(payload.get("gold_stale", True)) if isinstance(payload, dict) else True,
-        "market_source_timestamp": (payload.get("source_timestamp") or payload.get("updated_at")) if isinstance(payload, dict) else None,
-    }
-
-
 def _decode_market_document(raw: bytes, source_url: str) -> dict[str, Any]:
     """Decode either raw JSON or GitHub Contents API's Base64 envelope."""
     try:
@@ -1046,18 +988,9 @@ def _decode_market_document(raw: bytes, source_url: str) -> dict[str, Any]:
 
 
 def _normalize_market_document(value: dict[str, Any]) -> dict[str, Any]:
-    """Normalize compact snapshots and enforce age from the actual source timestamp."""
+    """Accept the compact PySmartHome schema or derive it from ArzPulse on the PC."""
     if value.get("v") == 1:
-        normalized = validate_market_snapshot(value)
-        # Older compact snapshots omit source_timestamp. In that case updated_at
-        # is the best available source-age proxy; never trust stale=False alone.
-        source_time = _parse_market_datetime(normalized.get("source_timestamp") or normalized["updated_at"])
-        now_utc = dt.datetime.now(dt.timezone.utc)
-        source_age = (now_utc - source_time).total_seconds()
-        too_old_or_future = source_age > MARKET_MAX_AGE_SECONDS or source_age < -300
-        normalized["usd_stale"] = bool(normalized["usd_stale"] or too_old_or_future)
-        normalized["gold_stale"] = bool(normalized["gold_stale"] or too_old_or_future)
-        return normalized
+        return validate_market_snapshot(value)
 
     # Emergency PC-side fallback. The normal path is the tiny precomputed
     # market/esp32.json. If that file cannot be reached, this PC (not the ESP32)
@@ -1084,8 +1017,9 @@ def _normalize_market_document(value: dict[str, Any]) -> dict[str, Any]:
     stale_flags = value.get("derivedStale") if isinstance(value.get("derivedStale"), dict) else {}
     normalized = {
         "v": 1,
-        "updated_at": now_utc.replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+        "updated_at": dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
         "source_timestamp": source_time.replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+        "source_age_seconds": max(0, int((now_utc - source_time).total_seconds())),
         "usd_toman": to_toman(value.get("dollarPrice"), "dollarPrice"),
         "gold18k_toman": to_toman(value.get("gold18K"), "gold18K"),
         "usd_stale": bool(stale_flags.get("dollar", True)) or too_old,
@@ -1100,7 +1034,7 @@ def _market_source_headers(source_url: str) -> dict[str, str]:
         "Accept": "application/vnd.github.raw+json" if is_api else "application/json",
         "Cache-Control": "no-cache",
         "Accept-Encoding": "identity",
-        "User-Agent": "PySmartHome-PC/4.6.0 market-proxy",
+        "User-Agent": "PySmartHome-PC/4.7.0 market-proxy",
         "Connection": "close",
     }
     if is_api and GITHUB_TOKEN:
@@ -1113,7 +1047,7 @@ def load_market_cache() -> bool:
     global market_snapshot, market_snapshot_fetched_at, market_snapshot_error, market_snapshot_source
     try:
         wrapper = json.loads(MARKET_CACHE_FILE.read_text(encoding="utf-8"))
-        payload = _normalize_market_document(wrapper.get("snapshot"))
+        payload = validate_market_snapshot(wrapper.get("snapshot"))
         saved_at = float(wrapper.get("saved_at", 0))
         if not math.isfinite(saved_at) or saved_at <= 0:
             raise ValueError("invalid cache timestamp")
@@ -1121,18 +1055,9 @@ def load_market_cache() -> bool:
             market_snapshot = payload
             market_snapshot_fetched_at = saved_at
             age = max(0, int(time.time() - saved_at))
-            source_age = _market_source_age_seconds(payload)
-            stale = age > MARKET_MAX_AGE_SECONDS or _market_is_stale(payload, source_age)
-            market_snapshot_error = "Restored stale local cache" if stale else "Restored local cache"
+            market_snapshot_error = "Restored local cache" if age <= MARKET_MAX_AGE_SECONDS else "Restored stale local cache"
             market_snapshot_source = "data/market_snapshot_cache.json"
-        if stale:
-            logger.warning(
-                "Restored stale local market cache • proxy-age=%ss • source-age=%s • USD-stale=%s • Gold-stale=%s",
-                age, source_age, payload.get("usd_stale", True), payload.get("gold_stale", True),
-                extra={"category": "MARKET"},
-            )
-        else:
-            logger.info("Restored local market cache • proxy-age=%ss • source-age=%ss", age, source_age, extra={"category": "MARKET"})
+        logger.info("Restored local market cache • age=%ss", age, extra={"category": "MARKET"})
         return True
     except FileNotFoundError:
         pass
@@ -1152,25 +1077,15 @@ def load_market_cache() -> bool:
             raw = candidate.read_bytes()
             if not raw or len(raw) > 512:
                 raise ValueError("bundled ESP32 snapshot is empty or exceeds 512 bytes")
-            payload = _normalize_market_document(_decode_market_document(raw, str(candidate)))
+            payload = validate_market_snapshot(_decode_market_document(raw, str(candidate)))
             fetched_at = time.time()
-            source_age = _market_source_age_seconds(payload)
-            stale = _market_is_stale(payload, source_age)
             with market_lock:
                 market_snapshot = payload
                 market_snapshot_fetched_at = fetched_at
-                market_snapshot_error = (
-                    "Seeded stale market snapshot from bundled file; checking online source"
-                    if stale else "Seeded from bundled market/esp32.json; checking online source"
-                )
+                market_snapshot_error = "Seeded from bundled market/esp32.json; checking online source"
                 market_snapshot_source = "market/esp32.json (bundled seed)"
             _persist_market_cache(payload, fetched_at)
-            log_method = logger.warning if stale else logger.info
-            log_method(
-                "Seeded %s market cache from bundled market/esp32.json • bytes=%s • source-age=%s",
-                "STALE" if stale else "validated", len(raw), source_age,
-                extra={"category": "MARKET"},
-            )
+            logger.info("Seeded market cache from bundled market/esp32.json • bytes=%s", len(raw), extra={"category": "MARKET"})
             return True
         except FileNotFoundError:
             continue
@@ -1205,19 +1120,13 @@ def refresh_market_snapshot_once() -> bool:
                     raise ValueError("market source exceeds the 2 MiB safety limit")
             document = _decode_market_document(raw, source_url)
             payload = _normalize_market_document(document)
-            if payload["usd_stale"] or payload["gold_stale"]:
-                source_stamp = payload.get("source_timestamp") or payload.get("updated_at")
-                try:
-                    source_age = int((dt.datetime.now(dt.timezone.utc) - _parse_market_datetime(source_stamp)).total_seconds())
-                except Exception:
-                    source_age = MARKET_MAX_AGE_SECONDS + 1
-                errors.append(f"{source_url.split('/')[2]}: stale source data (age={source_age}s)")
-                logger.warning(
-                    "Market source rejected as stale • source=%s • source-age=%ss • USD-stale=%s • Gold-stale=%s; trying next origin",
-                    source_url.split("/")[2], source_age, payload["usd_stale"], payload["gold_stale"],
-                    extra={"category": "MARKET"},
+            # Never let a recently downloaded but old upstream snapshot block
+            # later origins. A stale primary must fall through to ArzPulse.
+            if payload.get("usd_stale") or payload.get("gold_stale"):
+                raise ValueError(
+                    "upstream market values are stale "
+                    f"(source_timestamp={payload.get('source_timestamp') or payload.get('updated_at')})"
                 )
-                continue
             fetched_at = time.time()
             with market_lock:
                 market_snapshot = payload
@@ -1227,9 +1136,8 @@ def refresh_market_snapshot_once() -> bool:
                 market_consecutive_failures = 0
             _persist_market_cache(payload, fetched_at)
             logger.info(
-                "Market snapshot refreshed • source=%s • USD=%s T • Gold18K=%s T • source-age=%ss • stale=%s/%s",
+                "Market snapshot refreshed • source=%s • USD=%s T • Gold18K=%s T • stale=%s/%s",
                 source_url.split("/")[2], payload["usd_toman"], payload["gold18k_toman"],
-                int((dt.datetime.now(dt.timezone.utc) - _parse_market_datetime(payload.get("source_timestamp") or payload["updated_at"])).total_seconds()),
                 payload["usd_stale"], payload["gold_stale"], extra={"category": "MARKET"},
             )
             return True
@@ -1242,7 +1150,7 @@ def refresh_market_snapshot_once() -> bool:
         market_consecutive_failures += 1
         has_cache = market_snapshot is not None
     logger.warning(
-        "No fresh market source available • attempts=%s • cached=%s • %s",
+        "All market sources failed • attempts=%s • cached=%s • %s",
         len(MARKET_SOURCE_URLS), has_cache, detail, extra={"category": "MARKET"}
     )
     return False
@@ -1351,37 +1259,23 @@ def integrity_audit_worker_loop() -> None:
             worker_stop_event.wait(min(remaining, 300.0))
             continue
 
-        # A local validation is always performed. When GitHub is configured,
-        # the same 24-hour window also runs the full remote reconciliation that
-        # repairs historical files. The five-minute worker never does this.
-        local_result = github_sync_engine().audit_local_store()
-        remote_ok = None
-        if github_enabled():
-            remote_ok = publish_to_github_once(deep_audit=True)
-            if not remote_ok:
-                logger.warning(
-                    "24-hour remote history reconciliation did not complete • local audit remains recorded • next scheduled attempt=24h",
-                    extra={"category": "AUDIT"},
-                )
-        sync_state = github_sync_status()
-        last_at = sync_state.get("last_full_audit_at") or local_result.get("last_full_audit_at")
+        result = github_sync_engine().audit_local_store()
+        last_at = result.get("last_full_audit_at")
         next_audit_epoch = time.time() + FULL_AUDIT_INTERVAL
         with state_lock:
             runtime["last_full_audit_at"] = last_at
             runtime["next_full_audit_at"] = dt.datetime.fromtimestamp(next_audit_epoch, IRAN_TZ).isoformat(timespec="seconds")
 
-        if local_result.get("ok") and (remote_ok is not False):
+        if result.get("ok"):
             logger.info(
-                "24-hour data audit/reconciliation passed • local_files=%s • remote=%s • duration=%.2fs • next=24h",
-                local_result.get("files_checked", 0),
-                "full history reconciled" if remote_ok else "not configured (local only)",
-                local_result.get("duration_seconds", 0),
+                "Daily integrity audit passed • checked=%s • duration=%.2fs • next=24h",
+                result.get("files_checked", 0), result.get("duration_seconds", 0),
                 extra={"category": "AUDIT"},
             )
         else:
             logger.warning(
-                "24-hour data audit needs attention • checked=%s • invalid=%s • remote_reconciled=%s • next=24h",
-                local_result.get("files_checked", 0), len(local_result.get("invalid_files") or {}), remote_ok,
+                "Daily integrity audit found issues • checked=%s • invalid=%s • next scheduled audit=24h",
+                result.get("files_checked", 0), len(result.get("invalid_files") or {}),
                 extra={"category": "AUDIT"},
             )
 
@@ -1546,9 +1440,16 @@ def api_market():
         return unavailable, 503
 
     snapshot_age = max(0, int(time.time() - fetched_at))
-    raw_source_age = _market_source_age_seconds(snapshot)
-    source_age = max(0, raw_source_age) if raw_source_age is not None else MARKET_MAX_AGE_SECONDS + 1
-    if _market_is_stale(snapshot, raw_source_age):
+    try:
+        source_value = snapshot.get("source_timestamp") or snapshot.get("updated_at")
+        generated_at = dt.datetime.fromisoformat(str(source_value).replace("Z", "+00:00"))
+        source_age = int((dt.datetime.now(dt.timezone.utc) - generated_at.astimezone(dt.timezone.utc)).total_seconds())
+        if source_age < -60:
+            raise ValueError("market source timestamp is in the future")
+        source_age = max(0, source_age)
+    except (KeyError, TypeError, ValueError):
+        source_age = MARKET_MAX_AGE_SECONDS + 1
+    if source_age > MARKET_MAX_AGE_SECONDS:
         snapshot["usd_stale"] = True
         snapshot["gold_stale"] = True
 
@@ -1579,15 +1480,14 @@ def api_market():
 @app.get("/api/health")
 def api_health():
     with market_lock:
-        market_payload = dict(market_snapshot) if market_snapshot is not None else None
-        market_ready = market_payload is not None
-        market_fields = _market_status_fields(market_payload, market_snapshot_fetched_at)
+        market_ready = market_snapshot is not None
+        market_age = max(0, int(time.time() - market_snapshot_fetched_at)) if market_snapshot_fetched_at else None
         market_error = market_snapshot_error
         market_source = market_snapshot_source
     return jsonify({
         "ok": True,
         "service": "PySmartHome-PC",
-        "version": "4.6.0",
+        "version": "4.7.0",
         "schema_version": 6,
         "time": iso_now(),
         "timezone": "Asia/Tehran",
@@ -1595,11 +1495,10 @@ def api_health():
         "github_sync": github_sync_status(),
         "worker_started": worker_started,
         "market_proxy_ready": market_ready,
-        **market_fields,
+        "market_proxy_age_seconds": market_age,
         "market_proxy_error": market_error,
         "market_proxy_source": market_source,
         "market_source_count": len(MARKET_SOURCE_URLS),
-        "market_max_age_seconds": MARKET_MAX_AGE_SECONDS,
         "market_cache_persisted": MARKET_CACHE_FILE.is_file(),
         "market_lan_access_enabled": HOST in {"0.0.0.0", "::"},
         "mode": "frozen" if FROZEN else "python",
@@ -1631,13 +1530,22 @@ def api_diagnostics():
     sync_status = github_sync_status()
     with state_lock:
         with market_lock:
-            market_payload = dict(market_snapshot) if market_snapshot is not None else None
-            market_ready = market_payload is not None
-            market_fields = _market_status_fields(market_payload, market_snapshot_fetched_at)
+            market_copy = dict(market_snapshot) if market_snapshot is not None else None
+            market_ready = market_copy is not None
+            market_age = max(0, int(time.time() - market_snapshot_fetched_at)) if market_snapshot_fetched_at else None
             market_error = market_snapshot_error
             market_source = market_snapshot_source
+        market_source_timestamp = (market_copy or {}).get("source_timestamp") or (market_copy or {}).get("updated_at")
+        try:
+            market_source_age = int((dt.datetime.now(dt.timezone.utc) - _parse_market_datetime(market_source_timestamp)).total_seconds())
+            market_source_stale = market_source_age < -60 or market_source_age > MARKET_MAX_SOURCE_AGE_SECONDS
+            market_source_age = max(0, market_source_age)
+        except (ValueError, TypeError, OverflowError):
+            market_source_age = None
+            market_source_stale = True
+        market_source_stale = market_source_stale or bool((market_copy or {}).get("usd_stale", True) or (market_copy or {}).get("gold_stale", True))
         return jsonify({
-            "version": "4.6.0",
+            "version": "4.7.0",
             "generated_at": iso_now(),
             "uptime_seconds": max(0, int(time.time() - runtime["started_at"])),
             "poll_cycles": runtime["poll_cycles"],
@@ -1649,10 +1557,19 @@ def api_diagnostics():
             "last_sync_success_at": runtime.get("last_sync_success_at") or sync_status.get("last_success_at"),
             "last_sync_error": runtime.get("last_sync_error") or sync_status.get("last_error"),
             "market_proxy_ready": market_ready,
-            **market_fields,
+            "market_proxy_age_seconds": market_age,
             "market_proxy_error": market_error,
             "market_proxy_source": market_source,
             "market_source_count": len(MARKET_SOURCE_URLS),
+            "market_source_timestamp": market_source_timestamp,
+            "market_source_age_seconds": market_source_age,
+            "market_source_stale": market_source_stale,
+            "market_max_source_age_seconds": MARKET_MAX_SOURCE_AGE_SECONDS,
+            "market_consecutive_failures": market_consecutive_failures,
+            "market_last_attempt_at": (
+                dt.datetime.fromtimestamp(market_last_attempt_at, IRAN_TZ).isoformat()
+                if market_last_attempt_at else None
+            ),
             "market_cache_persisted": MARKET_CACHE_FILE.is_file(),
             "market_sensor_requests": runtime.get("market_sensor_requests", 0),
             "market_sensor_successes": runtime.get("market_sensor_successes", 0),

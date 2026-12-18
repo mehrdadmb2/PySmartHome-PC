@@ -165,19 +165,15 @@ def validate_json_data(name: str, raw: bytes) -> dict[str, Any]:
         if "server" in payload:
             if not isinstance(payload.get("server"), dict):
                 raise ValueError("status.json server must be an object")
-            for marker_name in (
-                "publish_attempt_at", "last_successful_sync_at", "last_sync_attempt_at", "last_publish",
-            ):
-                publish_marker = payload["server"].get(marker_name)
-                if publish_marker is None:
-                    continue
+            publish_marker = payload["server"].get("publish_attempt_at")
+            if publish_marker is not None:
                 if not _valid_iso_timestamp(publish_marker):
-                    raise ValueError(f"status.json has an invalid {marker_name} timestamp")
+                    raise ValueError("status.json has an invalid publish_attempt_at timestamp")
                 marker = dt.datetime.fromisoformat(str(publish_marker).replace("Z", "+00:00"))
                 if marker.tzinfo is None:
                     marker = marker.replace(tzinfo=dt.timezone.utc)
                 if marker.astimezone(dt.timezone.utc) > dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=1):
-                    raise ValueError(f"status.json {marker_name} is in the future; refusing to trust clock-skewed snapshot")
+                    raise ValueError("status.json publish_attempt_at is in the future; refusing to trust clock-skewed snapshot")
         return payload
 
     if name == "outage_schedule.json":

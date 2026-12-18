@@ -96,7 +96,7 @@ class GitHubSyncEngine:
             "Accept": "application/vnd.github+json",
             "Authorization": f"Bearer {self.token}",
             "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "PySmartHome-PC/4.6.0",
+            "User-Agent": "PySmartHome-PC/4.7.0",
         }
 
     def _request(
@@ -225,17 +225,12 @@ class GitHubSyncEngine:
             pass
         return {}
 
-    def _read_local_files(
-        self,
-        force_validate: bool = False,
-        names: set[str] | None = None,
-    ) -> tuple[dict[str, bytes], dict[str, str]]:
-        """Take a stable byte snapshot of all files or an explicit narrow scope.
+    def _read_local_files(self, force_validate: bool = False) -> tuple[dict[str, bytes], dict[str, str]]:
+        """Take a stable byte snapshot; never hold the sensor write lock while parsing.
 
-        Five-minute publication supplies only today's sensor CSVs and status.json.
-        The 24-hour deep audit intentionally leaves ``names`` unset and validates
-        the complete history. Validation stays outside ``io_lock`` so sensor
-        collection can continue while an audit parses large historical CSV files.
+        Full 24-hour audits may parse large historical CSV files. Validation is
+        intentionally outside ``io_lock`` so the ten-second sensor collector
+        can continue appending new samples while an audit runs.
         """
         files: dict[str, bytes] = {}
         invalid: dict[str, str] = {}
@@ -250,8 +245,6 @@ class GitHubSyncEngine:
 
         for path in paths:
             if not path.is_file() or not self._managed_name(path.name):
-                continue
-            if names is not None and path.name not in names:
                 continue
             try:
                 # Lock only for the actual read. A concurrent append either
@@ -383,6 +376,16 @@ class GitHubSyncEngine:
                         self.logger.debug("Merged %s with its last verified manifest revision", name)
                 return current
             except ValueError:
+                # A corrupt remote status/manifest must not discard a valid
+                # local copy merely because no immutable manifest backup exists.
+                # Prefer the validated local snapshot, then the verified blob.
+                if local_raw is not None:
+                    try:
+                        validate_managed_file(name, local_raw)
+                        self.logger.warning("Remote %s failed validation; preserving the valid local copy", name)
+                        return local_raw
+                    except ValueError:
+                        pass
                 backup = self._expected_backup(expected)
                 if backup is not None:
                     try:
@@ -391,10 +394,7 @@ class GitHubSyncEngine:
                         return backup
                     except ValueError:
                         pass
-                self.logger.warning(
-                    "Remote %s is invalid and has no verified backup; a valid local copy, if present, will replace it",
-                    name,
-                )
+                self.logger.error("Remote %s is invalid and no valid local or verified backup exists", name)
                 return None
 
         # A file referenced by the last valid manifest may have been deleted
@@ -505,7 +505,6 @@ class GitHubSyncEngine:
             "last_full_audit_at": None,
             "last_full_audit_files": 0,
             "last_full_audit_error": None,
-            "last_sync_scope": None,
         }
         try:
             value = json.loads(self.state_path.read_text(encoding="utf-8"))
@@ -644,40 +643,13 @@ class GitHubSyncEngine:
         self,
         deep_audit: bool = False,
         required_files: list[str] | tuple[str, ...] | None = None,
-        daily_only: bool = False,
-        active_day: str | None = None,
     ) -> dict[str, Any]:
-        """Publish today's sensor files quickly, or reconcile full history on audit.
-
-        ``daily_only`` limits both local reads and remote blob downloads to the
-        active Iran-day CSVs plus status.json. The repository tree is read only
-        for path/SHA metadata; historical file contents are not downloaded,
-        merged, restored, or rewritten until ``deep_audit=True``.
-        """
+        """Run a safe two-way sync and verify any required active-day sensor files."""
         required_names = sorted({name for name in (required_files or ()) if self._managed_name(name) and name.endswith(".csv")})
-        daily_only = bool(daily_only and not deep_audit)
-        if daily_only and not active_day:
-            # Keep the engine convenient for direct callers/tests while requiring
-            # an explicit day from the server in normal operation.
-            for name in required_names:
-                match = name.rsplit("_", 1)[-1].removesuffix(".csv")
-                if len(match) == 10:
-                    active_day = match
-                    break
-        if daily_only:
-            if not active_day:
-                raise GitHubSyncError("Daily publication requires a valid active_day (YYYY-MM-DD)")
-            active_suffix = f"_{active_day}.csv"
-            mismatched = [name for name in required_names if not name.endswith(active_suffix)]
-            if mismatched:
-                raise GitHubSyncError(
-                    "Five-minute publication refuses non-current-day CSV targets: " + ", ".join(mismatched)
-                )
         self._last_commit_paths = []
         self.logger.info(
-            "GitHub sync engine entered • required active-day files=%s • mode=%s",
-            len(required_names), "24h-full-history" if deep_audit else "5m-active-day" if daily_only else "legacy-full-reconcile",
-            extra={"category": "SYNC"},
+            "GitHub sync engine entered • required active-day files=%s • deep_audit=%s",
+            len(required_names), deep_audit, extra={"category": "SYNC"},
         )
         state = self._load_state()
         self._baseline_reconciled = 0
@@ -714,8 +686,6 @@ class GitHubSyncEngine:
             if not self.token:
                 raise GitHubSyncError("GitHub token is not configured")
             self.data_dir.mkdir(parents=True, exist_ok=True)
-            if daily_only and not active_day:
-                raise GitHubSyncError("Daily publication requires a valid active_day (YYYY-MM-DD)")
 
             committed = False
             final_local: dict[str, bytes] = {}
@@ -723,63 +693,18 @@ class GitHubSyncEngine:
             for round_number in range(1, self.max_ref_attempts + 1):
                 counts = {"uploaded": 0, "downloaded": 0, "merged": 0, "recovered": 0, "baseline_reconciled": 0}
                 self._baseline_reconciled = 0
+                local_files, invalid_local = self._read_local_files(force_validate=deep_audit)
                 head_sha, base_tree_sha, remote_tree = self._get_branch_tree()
                 self.logger.info(
-                    "GitHub repository tree loaded • branch=%s • entries=%s • %s",
-                    self.branch, len(remote_tree),
-                    "path/SHA metadata only; historical blobs are not read in five-minute mode" if daily_only else "full-history audit mode",
-                    extra={"category": "SYNC"},
+                    "GitHub repository inventory loaded • branch=%s • managed remote files=%s",
+                    self.branch, len(remote_tree), extra={"category": "SYNC"},
                 )
                 remote_manifest = self._load_remote_manifest(remote_tree)
                 expected_files = remote_manifest.get("files", {}) if isinstance(remote_manifest.get("files"), dict) else {}
 
-                if daily_only:
-                    remote_manifest_item = remote_tree.get(MANIFEST_NAME)
-                    if remote_manifest_item and not remote_manifest:
-                        raise GitHubSyncError(
-                            "The remote history manifest is unreadable. Five-minute active-day publishing was stopped "
-                            "to avoid replacing historic manifest entries; the 24-hour full audit must repair it first."
-                        )
-                    if not remote_manifest:
-                        local_manifest = self._load_local_manifest()
-                        local_entries = local_manifest.get("files", {}) if isinstance(local_manifest, dict) else {}
-                        remote_historic = {
-                            name for name in remote_tree
-                            if is_sensor_csv_name(name) and not name.endswith(f"_{active_day}.csv")
-                        }
-                        untracked_historic = sorted(remote_historic - set(local_entries if isinstance(local_entries, dict) else {}))
-                        if untracked_historic:
-                            raise GitHubSyncError(
-                                "The repository has historical CSV files but no verified manifest covering them. "
-                                "Five-minute publishing will not rewrite that history; run the 24-hour full audit first."
-                            )
-
-                if daily_only:
-                    active_suffix = f"_{active_day}.csv"
-                    target_names = set(required_names)
-                    # Recover today's remote file if its local counterpart was
-                    # temporarily missing, but never include another date.
-                    target_names.update(
-                        name for name in remote_tree
-                        if self._managed_name(name) and name.endswith(active_suffix)
-                        and name.endswith(".csv")
-                    )
-                    if "status.json" in remote_tree or (self.data_dir / "status.json").is_file():
-                        target_names.add("status.json")
-                    candidate_names = sorted(name for name in target_names if self._managed_name(name))
-                    local_files, invalid_local = self._read_local_files(
-                        force_validate=False, names=set(candidate_names),
-                    )
-                    self.logger.info(
-                        "Fast-sync scope locked • active-day=%s • data files=%s • status/manifest metadata only • historical file contents deferred to 24h audit",
-                        active_day, ", ".join(candidate_names) or "none",
-                        extra={"category": "SYNC"},
-                    )
-                else:
-                    local_files, invalid_local = self._read_local_files(force_validate=deep_audit)
-                    candidates = set(local_files) | set(remote_tree) | set(expected_files)
-                    candidate_names = [name for name in sorted(candidates) if self._managed_name(name)]
+                candidates = set(local_files) | set(remote_tree) | set(expected_files)
                 merged_files: dict[str, bytes] = {}
+                candidate_names = [name for name in sorted(candidates) if self._managed_name(name)]
                 candidate_total = len(candidate_names)
                 for candidate_index, name in enumerate(candidate_names, start=1):
                     if candidate_index == 1 or candidate_index % 25 == 0 or candidate_index == candidate_total:
@@ -828,41 +753,17 @@ class GitHubSyncEngine:
 
                 # Re-scan after repairs so the manifest records the exact bytes
                 # now present on disk, including sensor data appended mid-sync.
-                if daily_only:
-                    final_local, final_invalid = self._read_local_files(
-                        force_validate=False, names=set(candidate_names),
-                    )
-                else:
-                    final_local, final_invalid = self._read_local_files(force_validate=deep_audit)
+                final_local, final_invalid = self._read_local_files(force_validate=deep_audit)
                 if final_invalid:
                     # Do not silently include invalid data in the manifest.
                     for bad_name, reason in final_invalid.items():
                         self.logger.warning("Skipping invalid local %s from manifest: %s", bad_name, reason)
-
-                if daily_only:
-                    # Keep every historic manifest entry byte-for-byte as it was
-                    # in the last remote manifest. Only today's CSVs and the
-                    # status snapshot receive new hashes in a five-minute cycle.
-                    base_manifest = remote_manifest if remote_manifest else self._load_local_manifest()
-                    base_entries = base_manifest.get("files", {}) if isinstance(base_manifest, dict) else {}
-                    if not isinstance(base_entries, dict):
-                        base_entries = {}
-                    active_manifest = build_manifest(final_local, cached_manifest=base_manifest)
-                    merged_entries = dict(base_entries)
-                    merged_entries.update(active_manifest.get("files", {}))
-                    new_manifest = {
-                        "schema_version": 1,
-                        "generated_at": active_manifest.get("generated_at"),
-                        "file_count": len(merged_entries),
-                        "files": merged_entries,
-                    }
-                else:
-                    new_manifest = build_manifest(final_local, cached_manifest=self._load_local_manifest())
-                    old_entries = expected_files if isinstance(expected_files, dict) else {}
-                    if old_entries and old_entries == new_manifest.get("files", {}):
-                        old_stamp = remote_manifest.get("generated_at")
-                        if old_stamp:
-                            new_manifest["generated_at"] = old_stamp
+                new_manifest = build_manifest(final_local, cached_manifest=self._load_local_manifest())
+                old_entries = expected_files if isinstance(expected_files, dict) else {}
+                if old_entries and old_entries == new_manifest.get("files", {}):
+                    old_stamp = remote_manifest.get("generated_at")
+                    if old_stamp:
+                        new_manifest["generated_at"] = old_stamp
                 final_manifest_raw = (json.dumps(new_manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
 
                 counts["baseline_reconciled"] = int(getattr(self, "_baseline_reconciled", 0))
@@ -885,10 +786,9 @@ class GitHubSyncEngine:
                     if not remote_tree.get(name) or remote_tree[name].get("sha") != git_blob_sha(raw)
                 ]
                 self.logger.info(
-                    "Publication plan ready • scoped-local=%s • remote-tree-metadata=%s • changed-in-scope=%s • active-day required=%s • scope=%s",
+                    "Reconciliation plan ready • local=%s • remote=%s • changed=%s • active-day required=%s",
                     len(final_local), len(remote_tree), len(changed_now), len(required_names),
-                    "active-day only" if daily_only else "full history",
-                    extra={"category": "AUDIT" if deep_audit else "SYNC"},
+                    extra={"category": "SYNC"},
                 )
                 self._write_manifest_local(final_manifest_raw)
                 try:
@@ -913,8 +813,7 @@ class GitHubSyncEngine:
                 "consecutive_failures": 0,
                 **counts,
                 "remote_files": len(remote_tree),
-                "local_files": (len(new_manifest.get("files", {})) if daily_only else len(final_local)),
-                "last_sync_scope": "active_day" if daily_only else "full_history",
+                "local_files": len(final_local),
                 "pending_local": 0,
                 "pending_known": True,
                 "last_commit": head_sha,
@@ -950,7 +849,6 @@ class GitHubSyncEngine:
                 "commit_sha": head_sha if committed else state.get("last_commit"),
                 "published_paths": list(self._last_commit_paths),
                 "verified_required_files": verified_required,
-                "sync_scope": "active_day" if daily_only else "full_history",
                 **counts,
                 "state": state,
                 "last_full_audit_at": state.get("last_full_audit_at"),

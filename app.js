@@ -33,6 +33,7 @@
     logFetchBusy: false,
     operationsBusy: false,
     publicFreshness: null,
+    marketPublicHealth: null,
   };
 
   const THEMES = ['midnight','cyberpunk','ocean','aurora','forest','sunset','candy','retro','matrix','light'];
@@ -316,9 +317,7 @@
   }
 
   function getPublicSnapshotFreshness(payload) {
-    const server = payload?.server || {};
-    const confirmedSyncValue = server.last_successful_sync_at || (server.publish_ok === true ? server.publish_attempt_at : null);
-    const snapshotTimestamp = Date.parse(confirmedSyncValue || server.publish_attempt_at || server.snapshot_created_at || payload?.generated_at || '');
+    const snapshotTimestamp = Date.parse(payload?.server?.publish_attempt_at || payload?.server?.snapshot_created_at || payload?.generated_at || '');
     if (!Number.isFinite(snapshotTimestamp)) {
       return { state: 'unknown', label: 'UNVERIFIED', ageSeconds: null, sampleAgeSeconds: null,
         message: 'No valid snapshot timestamp is available. The public data cannot be confirmed as current.' };
@@ -331,7 +330,6 @@
         message: `The repository snapshot timestamp is ${formatDuration(ahead)} ahead of this browser clock. It is not marked as recently synchronized.` };
     }
     const ageSeconds = Math.max(0, rawAge);
-    const hasConfirmedSync = Boolean(confirmedSyncValue);
     const nodeEntries = Object.entries(payload?.nodes || {});
     const sampleTimes = nodeEntries.map(([, node]) => Date.parse(node?.last_seen || '')).filter(Number.isFinite);
     const latestSample = sampleTimes.length ? Math.max(...sampleTimes) : NaN;
@@ -358,7 +356,7 @@
     }).map(([board]) => board);
     let stateName = ageSeconds <= CONFIG.publicSnapshotFreshSeconds ? 'fresh'
       : ageSeconds <= CONFIG.publicSnapshotStaleSeconds ? 'delayed' : 'stale';
-    if (!hasConfirmedSync || !hasFileInventory || activeDayFileCount == null || activeDayFileCount === 0 || missingCurrentFiles.length || staleNodeNames.length) stateName = 'stale';
+    if (!hasFileInventory || activeDayFileCount == null || activeDayFileCount === 0 || missingCurrentFiles.length || staleNodeNames.length) stateName = 'stale';
     if (sampleAgeSeconds == null || sampleAgeSeconds > CONFIG.publicSnapshotStaleSeconds) stateName = 'stale';
     else if (sampleAgeSeconds > CONFIG.publicSnapshotFreshSeconds && stateName === 'fresh') stateName = 'delayed';
     const label = stateName === 'fresh' ? 'FRESH' : stateName === 'delayed' ? 'DELAYED' : 'STALE';
@@ -373,10 +371,10 @@
       : '';
     const sampleNote = sampleAgeSeconds == null ? 'latest sensor sample time is unknown' : `latest sensor sample is ${formatDuration(sampleAgeSeconds)} old`;
     const message = stateName === 'fresh'
-      ? `Last confirmed GitHub sync was ${formatDuration(ageSeconds)} ago; ${sampleNote}. ${fileNote}`
+      ? `Last confirmed GitHub publish was ${formatDuration(ageSeconds)} ago; ${sampleNote}. ${fileNote}`
       : stateName === 'delayed'
-        ? `Public telemetry is delayed: last confirmed sync ${formatDuration(ageSeconds)} ago; ${sampleNote}. ${fileNote}${nodeNote}`
-        : `Public telemetry is stale or incomplete: last confirmed sync ${hasConfirmedSync ? formatDuration(ageSeconds) + ' ago' : 'unknown'}; ${sampleNote}. ${fileNote}${missingNote}${nodeNote} Do not use these values as live readings.`;
+        ? `Public telemetry is delayed: last confirmed publish ${formatDuration(ageSeconds)} ago; ${sampleNote}. ${fileNote}${nodeNote}`
+        : `Public telemetry is stale or incomplete: last confirmed publish ${formatDuration(ageSeconds)} ago; ${sampleNote}. ${fileNote}${missingNote}${nodeNote} Do not use these values as live readings.`;
     return { state: stateName, label, ageSeconds, sampleAgeSeconds, snapshotTimestamp, latestSample, activeDayFileCount, message };
   }
 
@@ -800,10 +798,8 @@
     const authRequired = Boolean(data.auth_required);
     const authKind = data.auth_error_kind || data.last_error_kind || 'authentication';
     const authHttpStatus = Number(data.auth_http_status) || (authKind === 'permissions' ? 403 : 401);
-    const successDelta = lastSuccess && !Number.isNaN(lastSuccess.getTime()) ? Date.now() - lastSuccess.getTime() : null;
-    const successClockAhead = successDelta != null && successDelta < -60000;
-    const stateName = !enabled ? 'local' : authRequired ? (authKind === 'permissions' ? 'permissions' : 'auth') : hasError ? 'retrying' : successClockAhead ? 'clock' : pending > 0 ? 'pending' : 'protected';
-    const labels = { local: 'LOCAL ONLY', auth: 'TOKEN INVALID', permissions: 'PERMISSION', retrying: 'RETRYING', pending: 'PENDING', protected: 'ACTIVE-DAY', clock: 'CLOCK ERROR' };
+    const stateName = !enabled ? 'local' : authRequired ? (authKind === 'permissions' ? 'permissions' : 'auth') : hasError ? 'retrying' : pending > 0 ? 'pending' : 'protected';
+    const labels = { local: 'LOCAL ONLY', auth: 'TOKEN INVALID', permissions: 'PERMISSION', retrying: 'RETRYING', pending: 'PENDING', protected: 'PROTECTED' };
     badge.textContent = labels[stateName];
     badge.dataset.state = stateName;
     if (syncPanel) syncPanel.dataset.state = stateName;
@@ -822,10 +818,8 @@
       detail = `${permissionText} Current source: ${data.credential_source || 'unknown'}. Update PYSMART_GITHUB_TOKEN in the project .env (or token in config.txt), then fully restart the local server. Sync is paused to avoid repeated 401 requests; local sensor polling and saved data continue normally.`;
     } else if (hasError) {
       detail = `Last sync error: ${data.last_error}. Local files are retained and automatic retry is active; the exact pending count is unverified until GitHub responds. Sensor polling is not blocked.`;
-    } else if (successClockAhead) {
-      detail = `The saved last-success timestamp is ${formatRelative(data.last_success_at)}. It is rejected as a clock/data integrity problem; this must not be displayed as a recent sync.`;
     } else if (data.last_success_at) {
-      detail = `Five-minute publication is restricted to today's sensor CSVs and status metadata • full history is checked and repaired every 24 hours • ${formatNumber(data.uploaded || 0)} uploaded and ${formatNumber(data.merged || 0)} merged in the last successful run.`;
+      detail = `Two-way reconciliation is active • ${formatNumber(data.uploaded || 0)} uploaded • ${formatNumber(data.downloaded || 0)} downloaded • ${formatNumber(data.merged || 0)} merged • ${formatNumber(data.recovered || 0)} repaired in the last successful run.`;
     } else {
       detail = 'Waiting for the first complete reconciliation. Every local history file will be compared with the repository.';
     }
@@ -950,7 +944,7 @@
       setText('runtime-sync-interval', '5 min');
       setText('runtime-sync-state', freshness.label === 'FRESH' ? 'Latest published snapshot is within the freshness window' : 'Last confirmed GitHub publication is delayed or unverified');
       setText('runtime-audit-due', '24 hours');
-      setText('runtime-audit-state', 'Full history integrity and repair · 24-hour cadence');
+      setText('runtime-audit-state', 'Local server integrity audit · not live on Pages');
       setText('runtime-data-files', 'STATIC');
       setText('runtime-data-size', 'Repository CSV/JSON snapshot');
       setText('runtime-sync-duration', '--');
@@ -958,8 +952,10 @@
       setServiceState('service-http-state', 'PUBLIC', 'ok');
       setServiceState('service-sensors-state', stale ? 'STALE SNAPSHOT' : 'SNAPSHOT', stale ? 'warning' : 'ok');
       setServiceState('service-github-state', stale ? 'VERIFY AGE' : 'RECENT SNAPSHOT', stale ? 'warning' : 'ok');
-      setServiceState('service-market-state', 'LOCAL SERVER', 'neutral');
-      setText('runtime-service-count', stale ? '1 / 4 verified' : '3 / 4 snapshot checks');
+      const marketPublic = state.marketPublicHealth;
+      const marketPublicHealthy = Boolean(marketPublic && marketPublic.state === 'fresh');
+      setServiceState('service-market-state', marketPublic ? (marketPublicHealthy ? 'FRESH' : 'STALE') : 'CHECKING', marketPublicHealthy ? 'ok' : 'warning');
+      setText('runtime-service-count', `${(stale ? 1 : 3) + (marketPublicHealthy ? 1 : 0)} / 4 verified`);
       ['runtime-http-dot'].forEach(id => setRuntimeDot(id, 'ok'));
       ['runtime-sensor-dot','runtime-sync-dot'].forEach(id => setRuntimeDot(id, stale ? 'warning' : 'ok'));
       ['runtime-audit-dot','runtime-duration-dot'].forEach(id => setRuntimeDot(id, 'neutral'));
@@ -986,11 +982,9 @@
       const auditRemaining = auditAt ? Math.max(0, Math.ceil((auditAt - Date.now()) / 1000)) : Number(diag.full_audit_interval_seconds) || 86400;
       const lastSuccessAt = diag.last_sync_success_at || sync.last_success_at;
       const lastAttemptAt = diag.last_sync_attempt_at || sync.last_attempt_at || diag.last_publish;
-      const lastSuccessDelta = lastSuccessAt ? (Date.now() - Date.parse(lastSuccessAt)) / 1000 : Infinity;
-      const syncClockAhead = Number.isFinite(lastSuccessDelta) && lastSuccessDelta < -60;
-      const lastSuccessAge = syncClockAhead ? Infinity : Math.max(0, lastSuccessDelta);
+      const lastSuccessAge = lastSuccessAt ? Math.max(0, (Date.now() - Date.parse(lastSuccessAt)) / 1000) : Infinity;
       const syncFresh = Number.isFinite(lastSuccessAge) && lastSuccessAge <= (Number(diag.publish_interval_seconds) || 300) * 2;
-      const lastSync = syncClockAhead ? `clock ahead by ${formatDuration(Math.abs(lastSuccessDelta))} · invalid` : lastSuccessAt ? `${formatRelative(lastSuccessAt)}${syncFresh ? '' : ' · stale'}` : 'No confirmed success yet';
+      const lastSync = lastSuccessAt ? `${formatRelative(lastSuccessAt)}${syncFresh ? '' : ' · stale'}` : 'No confirmed success yet';
       const lastAudit = diag.last_full_audit_at ? formatRelative(diag.last_full_audit_at) : 'First full audit is scheduled 24 hours after startup';
       const fileCount = Number(diag.data_file_count) || 0;
       const dataBytes = Number(diag.data_bytes) || 0;
@@ -1027,19 +1021,16 @@
       setServiceState('service-http-state', 'HEALTHY', 'ok');
       setServiceState('service-sensors-state', sensorState, !pollFresh || online < total ? 'warning' : 'ok');
       setServiceState('service-github-state', !syncEnabled ? 'LOCAL ONLY' : authProblem ? 'AUTH REQUIRED' : diag.sync_in_progress ? 'SYNCING' : syncProblem ? 'DEGRADED' : diag.publish_ok === true ? 'PROTECTED' : 'WAITING', !syncEnabled ? 'neutral' : authProblem || syncProblem ? 'warning' : diag.publish_ok === true ? 'ok' : 'neutral');
-      const sourceAge = Number(diag.market_source_age_seconds ?? 999999);
-      const marketHealthy = Boolean(diag.market_proxy_ready)
-        && diag.market_is_stale !== true
-        && Number.isFinite(sourceAge)
-        && sourceAge >= -300
-        && sourceAge <= Number(diag.market_max_age_seconds || 1200);
+      const marketHealthy = Boolean(diag.market_proxy_ready) && diag.market_source_stale !== true
+        && Number(diag.market_source_age_seconds ?? 999999) <= Number(diag.market_max_source_age_seconds || 1200)
+        && Number(diag.market_proxy_age_seconds ?? 999999) <= Number(diag.market_max_age_seconds || 1200);
       setServiceState('service-market-state', marketHealthy ? 'HEALTHY' : diag.market_proxy_ready ? 'STALE' : 'WAITING', marketHealthy ? 'ok' : 'warning');
       const healthyCount = 1 + (pollFresh && total > 0 && online === total ? 1 : 0) + (syncEnabled && diag.publish_ok === true && !syncProblem ? 1 : 0) + (marketHealthy ? 1 : 0);
       setText('runtime-service-count', `${healthyCount} / 4 healthy`);
 
-      const overall = !pollFresh || online < total ? 'TELEMETRY DEGRADED' : authProblem ? 'CLOUD SYNC NEEDS ATTENTION' : !marketHealthy ? 'MARKET DATA STALE' : 'SYSTEM OPERATIONAL';
+      const overall = !pollFresh || online < total ? 'TELEMETRY DEGRADED' : authProblem ? 'CLOUD SYNC NEEDS ATTENTION' : 'SYSTEM OPERATIONAL';
       setText('server-overall-state', overall);
-      setText('server-overall-detail', `${online}/${Math.max(1,total)} sensor nodes online · polling every ${diag.poll_interval_seconds || 10}s${marketHealthy ? '' : ' · market source is stale or unavailable'}`);
+      setText('server-overall-detail', `${online}/${Math.max(1,total)} sensor nodes online · polling every ${diag.poll_interval_seconds || 10}s`);
       setText('sidebar-home-state', !pollFresh || online < total ? 'Degraded' : 'Online');
       setText('sidebar-node-count', `${online}/${total || 2}`);
       setText('intro-updated', `Live · updated ${formatRelative(diag.generated_at)}`);
@@ -1286,12 +1277,38 @@
   }
 
   async function refreshMarketPanel() {
-    if (state.mode !== 'local') {
-      setText('market-state-badge', 'LOCAL SERVER ONLY');
-      setText('market-detail', 'The public GitHub Pages mirror does not run the market proxy. Open the local PC dashboard to inspect the live server cache.');
-      return;
-    }
+    const badge = $('market-state-badge');
     try {
+      if (state.mode !== 'local') {
+        const stamp = Date.now();
+        const [marketResponse, statusResponse] = await Promise.all([
+          fetchWithTimeout(`market/esp32.json?cb=${stamp}`, { cache: 'no-store' }, 5000),
+          fetchWithTimeout(`market/status.json?cb=${stamp}`, { cache: 'no-store' }, 5000),
+        ]);
+        if (!marketResponse.ok) throw new Error(`market/esp32.json HTTP ${marketResponse.status}`);
+        const market = await marketResponse.json();
+        const status = statusResponse.ok ? await statusResponse.json() : {};
+        const sourceTime = market.source_timestamp || status.source_timestamp || market.updated_at || status.generated_at;
+        const parsed = sourceTime ? Date.parse(sourceTime) : NaN;
+        const age = Number.isFinite(parsed) ? Math.floor((Date.now() - parsed) / 1000) : Infinity;
+        const clockSkew = age < -300;
+        const stale = clockSkew || age < 0 || age > 1200 || market.usd_stale === true || market.gold_stale === true || status.ok === false;
+        const health = { state: stale ? (clockSkew ? 'clock-skew' : 'stale') : 'fresh', ageSeconds: Number.isFinite(age) ? Math.max(0, age) : null };
+        state.marketPublicHealth = health;
+        if (badge) { badge.textContent = clockSkew ? 'CLOCK SKEW' : stale ? 'STALE / DEGRADED' : 'FRESH SNAPSHOT'; badge.dataset.state = stale ? 'stale' : 'live'; }
+        setText('market-usd', market?.usd_toman != null ? formatNumber(market.usd_toman) + ' T' : '--');
+        setText('market-gold', market?.gold18k_toman != null ? formatNumber(market.gold18k_toman) + ' T' : '--');
+        setText('market-usd-state', market.usd_stale || stale ? 'Stale or unverified source' : 'Source timestamp validated');
+        setText('market-gold-state', market.gold_stale || stale ? 'Stale or unverified source' : 'Source timestamp validated');
+        setText('market-source', String(status.source || 'ArzPulse'));
+        setText('market-age', `Source age: ${Number.isFinite(age) ? formatDuration(Math.max(0, age)) : '--'}`);
+        marketNextRefreshAt = Date.now() + 300000;
+        setText('market-next', '5-minute safety refresh');
+        setText('market-last', `Published: ${status.generated_at ? formatRelative(status.generated_at) : market.updated_at ? formatRelative(market.updated_at) : '--'}`);
+        setText('market-detail', `GitHub Pages read-only snapshot • source time: ${sourceTime || 'unknown'} • generated: ${status.generated_at || market.updated_at || 'unknown'} • ${stale ? 'Do not treat these prices as live.' : 'Source age is within the 20-minute acceptance window.'}`);
+        return;
+      }
+
       const [diagResponse, marketResponse] = await Promise.all([
         fetchWithTimeout('/api/diagnostics', {}, 4000),
         fetchWithTimeout('/api/market', {}, 4000),
@@ -1299,32 +1316,30 @@
       const diag = await safeJson(diagResponse);
       const market = marketResponse.ok ? await marketResponse.json() : null;
       const ready = Boolean(diag.market_proxy_ready && market);
+      const sourceTime = market?.source_timestamp || diag.market_source_timestamp || market?.updated_at;
+      const parsed = sourceTime ? Date.parse(sourceTime) : NaN;
+      const sourceAge = Number.isFinite(parsed) ? Math.floor((Date.now() - parsed) / 1000) : Infinity;
       const proxyAge = Number(diag.market_proxy_age_seconds);
-      const sourceAge = Number(diag.market_source_age_seconds);
-      const isOld = !Number.isFinite(sourceAge) || sourceAge < -300 || sourceAge > Number(diag.market_max_age_seconds || 1200);
-      const stale = !ready || diag.market_is_stale === true || isOld || market?.usd_stale || market?.gold_stale;
-      const badge = $('market-state-badge');
-      if (badge) {
-        badge.textContent = !ready ? 'NO SNAPSHOT' : stale ? 'STALE / DEGRADED' : 'LIVE CACHE';
-        badge.dataset.state = !ready ? 'error' : stale ? 'stale' : 'live';
-      }
+      const stale = !ready || !Number.isFinite(sourceAge) || sourceAge < -300 || sourceAge > Number(diag.market_max_source_age_seconds || 1200) || market?.usd_stale || market?.gold_stale;
+      if (badge) { badge.textContent = !ready ? 'NO SNAPSHOT' : stale ? 'STALE / DEGRADED' : 'LIVE CACHE'; badge.dataset.state = !ready ? 'error' : stale ? 'stale' : 'live'; }
       setText('market-usd', market?.usd_toman != null ? formatNumber(market.usd_toman) + ' T' : '--');
       setText('market-gold', market?.gold18k_toman != null ? formatNumber(market.gold18k_toman) + ' T' : '--');
-      setText('market-usd-state', market?.usd_stale ? 'Source value is stale' : 'Source value validated');
-      setText('market-gold-state', market?.gold_stale ? 'Source value is stale' : 'Source value validated');
+      setText('market-usd-state', market?.usd_stale || stale ? 'Source value is stale' : 'Source value validated');
+      setText('market-gold-state', market?.gold_stale || stale ? 'Source value is stale' : 'Source value validated');
       setText('market-source', String(diag.market_proxy_source || 'Unknown').replace(/^https?:\/\//, '').split('/')[0]);
-      const sourceAgeLabel = !Number.isFinite(sourceAge) ? 'unknown' : sourceAge < 0 ? `clock ahead ${formatDuration(Math.abs(sourceAge))}` : formatDuration(sourceAge);
-      setText('market-age', `Source age: ${sourceAgeLabel} · cache age: ${Number.isFinite(proxyAge) ? formatDuration(proxyAge) : '--'}`);
+      setText('market-age', `Source age: ${Number.isFinite(sourceAge) ? formatDuration(Math.max(0, sourceAge)) : '--'} • cache ${Number.isFinite(proxyAge) ? formatDuration(proxyAge) : '--'}`);
       marketNextRefreshAt = Date.now() + Math.max(0, Number(diag.market_next_refresh_in_seconds) || 0) * 1000;
       setText('market-next', formatCountdown(diag.market_next_refresh_in_seconds));
       setText('market-last', `Last attempt: ${diag.market_last_attempt_at ? formatRelative(diag.market_last_attempt_at) : '--'}`);
       setText('market-detail', ready
-        ? `Server refresh interval: ${Math.round((diag.market_refresh_seconds || 300) / 60)} minutes • providers configured: ${diag.market_source_count || 0} • provider observation: ${diag.market_source_timestamp || market.source_timestamp || market.updated_at || '--'}`
+        ? `Server refresh every ${Math.round((diag.market_refresh_seconds || 300) / 60)} minutes • source timestamp: ${sourceTime || 'unknown'} • consecutive failures: ${diag.market_consecutive_failures || 0}`
         : `Market data is not ready. ${diag.market_proxy_error || market?.detail || 'The server will retry on its five-minute schedule.'}`);
     } catch (error) {
-      const badge = $('market-state-badge');
       if (badge) { badge.textContent = 'STATUS UNAVAILABLE'; badge.dataset.state = 'error'; }
-      setText('market-detail', `Could not read the local market cache: ${error.message}`);
+      state.marketPublicHealth = { state: 'stale', ageSeconds: null };
+      setText('market-usd-state', 'Unavailable');
+      setText('market-gold-state', 'Unavailable');
+      setText('market-detail', `Could not read market status: ${error.message}`);
     }
   }
 

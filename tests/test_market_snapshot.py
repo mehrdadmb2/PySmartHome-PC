@@ -29,7 +29,7 @@ def test_builds_compact_toman_snapshot_and_categories():
     assert board["usd_stale"] is False
     assert board["gold_stale"] is False
     assert board["source_timestamp"] == "2026-11-24T11:59:00Z"
-    assert board["updated_at"] == "2026-11-24T12:00:00Z"
+    assert board["source_age_seconds"] == 60
     assert currency["category"] == "currency"
     assert gold["category"] == "precious_metals"
     assert len(outputs["market/esp32.json"]) <= 512
@@ -75,7 +75,7 @@ def test_download_source_retries_then_uses_fallback(monkeypatch):
     payload = {
         "dollarPrice": 700_000_000,
         "gold18K": 120_000_000,
-        "timestamp": "2026-11-24T11:59:00Z",
+        "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         "derivedStale": {"dollar": False, "gold18K": False},
     }
     calls = []
@@ -117,3 +117,30 @@ def test_decode_github_contents_api_base64_envelope():
     envelope = json.dumps({"encoding": "base64", "content": encoded}).encode("utf-8")
     decoded = decode_source_document(envelope, "https://api.github.com/repos/owner/repo/contents/data.json")
     assert decoded["dollarPrice"] == 700_000_000
+
+
+def test_download_source_skips_stale_origin_and_uses_fresh_fallback(monkeypatch):
+    from io import BytesIO
+    from scripts import update_market_snapshot as updater
+    now = datetime.now(timezone.utc)
+    stale = {"dollarPrice": 700000000, "gold18K": 120000000,
+             "timestamp": (now - timedelta(hours=4)).isoformat(),
+             "derivedStale": {"dollar": False, "gold18K": False}}
+    fresh = {"dollarPrice": 710000000, "gold18K": 121000000,
+             "timestamp": now.isoformat(),
+             "derivedStale": {"dollar": False, "gold18K": False}}
+    calls = []
+    class FakeResponse(BytesIO):
+        status = 200
+        def __enter__(self): return self
+        def __exit__(self, *_args): self.close()
+    def fake_urlopen(request, timeout):
+        calls.append(request.full_url.split("?v=", 1)[0])
+        payload = stale if len(calls) == 1 else fresh
+        return FakeResponse(json.dumps(payload).encode())
+    monkeypatch.setattr(updater, "SOURCE_URLS", ("https://old.invalid/latest.json", "https://fresh.invalid/latest.json"))
+    monkeypatch.setattr(updater.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr("time.sleep", lambda _seconds: None)
+    result = updater.download_source()
+    assert result["dollarPrice"] == fresh["dollarPrice"]
+    assert calls == ["https://old.invalid/latest.json", "https://fresh.invalid/latest.json"]
