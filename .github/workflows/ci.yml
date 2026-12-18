@@ -5,6 +5,12 @@ on:
     branches: [main]
     paths:
       - "server.py"
+      - ".gitignore"
+      - "README.md"
+      - "SETUP_FA.md"
+      - "CHANGELOG.md"
+      - "assets/**"
+      - "sync_*.py"
       - "desktop_app.py"
       - "scripts/**"
       - "tests/**"
@@ -43,7 +49,7 @@ jobs:
       - name: Run tests
         run: python -m pytest -q
       - name: Compile Python sources
-        run: python -m compileall -q server.py desktop_app.py scripts tests
+        run: python -m compileall -q server.py sync_core.py sync_engine.py desktop_app.py scripts tests
       - name: Validate JavaScript syntax
         run: |
           node --check app.js

@@ -1,0 +1,70 @@
+name: Daily data integrity and recovery
+
+on:
+  schedule:
+    # Daily at 00:17 UTC (03:47 Asia/Tehran). GitHub may delay scheduled starts.
+    - cron: '17 0 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pysmarthome-data-reconciliation
+  cancel-in-progress: false
+
+jobs:
+  verify-and-repair:
+    name: Validate, restore and index data history
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Checkout full history for recovery
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Validate repository data and recover damaged files
+        run: python scripts/reconcile_repo_data.py
+
+      - name: Commit repairs and manifest atomically
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/
+          if git diff --cached --quiet; then
+            echo "Repository data is valid and the manifest is current."
+            exit 0
+          fi
+          git commit -m "data: daily integrity check and recovery [skip ci]"
+          for attempt in 1 2 3; do
+            git fetch origin main
+            if ! git rebase origin/main; then
+              echo "Rebase conflict on attempt ${attempt}; rebuilding against latest main."
+              git rebase --abort || true
+              git reset --hard origin/main
+              python scripts/reconcile_repo_data.py
+              git add data/
+              if git diff --cached --quiet; then
+                echo "Latest main already contains all valid repairs."
+                exit 0
+              fi
+              git commit -m "data: daily integrity check and recovery [skip ci]"
+            fi
+            if git push origin HEAD:main; then
+              echo "Repository data reconciliation completed."
+              exit 0
+            fi
+            echo "Push attempt ${attempt}/3 failed."
+            sleep $((attempt * 3))
+          done
+          echo "::error::Could not publish data repairs after three attempts."
+          exit 1
