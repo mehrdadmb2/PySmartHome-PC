@@ -1,24 +1,24 @@
 {
-  "generated_at": "2026-12-18T19:14:56+03:30",
+  "generated_at": "2026-12-18T19:19:56+03:30",
   "nodes": {
     "esp32_1": {
       "consecutive_failures": 0,
-      "humidity": 36.3,
-      "last_seen": "2026-12-18T19:14:56+03:30",
-      "latency_ms": 77,
+      "humidity": 36.2,
+      "last_seen": "2026-12-18T19:19:55+03:30",
+      "latency_ms": 26,
       "name": "Room 1 • Hub",
       "online": true,
-      "samples": 93,
+      "samples": 123,
       "temperature": 24.8
     },
     "esp32_s3": {
       "consecutive_failures": 0,
       "humidity": 24.5,
-      "last_seen": "2026-12-18T19:14:55+03:30",
-      "latency_ms": 76,
+      "last_seen": "2026-12-18T19:19:55+03:30",
+      "latency_ms": 48,
       "name": "Room 2 • Sensor S3",
       "online": true,
-      "samples": 93,
+      "samples": 123,
       "temperature": 28.9
     }
   },
@@ -27,32 +27,32 @@
     "active_day": "2026-12-18",
     "active_day_files": {
       "esp32_1_2026-12-18.csv": {
-        "rows": 4983,
-        "sha256": "7c051f0c315da90173310e27d5881572de4c8dc39241c52180ce46e1f6dae3cd",
-        "size_bytes": 104699,
+        "rows": 5013,
+        "sha256": "4a2854e638b7d75f1fb9c01ed1c8df0ed3b18d49411a5a855c24bdd660dabc8a",
+        "size_bytes": 105329,
         "valid": true
       },
       "esp32_s3_2026-12-18.csv": {
-        "rows": 4984,
-        "sha256": "a65086ba985e4c64f572b0c3f8b992e7c1974b9c3ad175c4edcab08eda3af3c8",
-        "size_bytes": 104720,
+        "rows": 5014,
+        "sha256": "77560cc5dddc66049d104a7ff7e0c7a4718c64dbbb3ab2cb382086f67c350845",
+        "size_bytes": 105350,
         "valid": true
       }
     },
-    "last_poll": "2026-12-18T19:14:56+03:30",
-    "last_publish": "2026-12-18T19:10:12+03:30",
+    "last_poll": "2026-12-18T19:19:55+03:30",
+    "last_publish": "2026-12-18T19:15:13+03:30",
     "last_successful_sync_at": null,
-    "last_sync_attempt_at": "2026-12-18T19:14:55+03:30",
-    "last_sync_duration_seconds": 16.85,
+    "last_sync_attempt_at": "2026-12-18T19:19:55+03:30",
+    "last_sync_duration_seconds": 17.98,
     "last_sync_error": null,
     "last_sync_scope": "active_day",
     "poll_interval_seconds": 10,
-    "publish_attempt_at": "2026-12-18T19:14:55+03:30",
+    "publish_attempt_at": "2026-12-18T19:19:55+03:30",
     "publish_interval_seconds": 300,
     "publish_ok": true,
-    "snapshot_created_at": "2026-12-18T19:14:56+03:30",
+    "snapshot_created_at": "2026-12-18T19:19:56+03:30",
     "sync_in_progress": true,
-    "uptime_seconds": 920
+    "uptime_seconds": 1220
   },
   "thresholds": {
     "temperature_alert_c": 35.0
