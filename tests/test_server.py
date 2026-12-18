@@ -20,7 +20,7 @@ def test_health_has_version_and_timezone(client):
     data = response.get_json()
     assert data["ok"] is True
     assert data["timezone"] == "Asia/Tehran"
-    assert data["version"] == "4.3.0"
+    assert data["version"] == "4.4.0"
 
 
 def test_sensor_payload_accepts_supported_firmware_keys():
@@ -302,3 +302,44 @@ def test_market_refresh_updates_cache_from_small_json(monkeypatch):
     assert server.refresh_market_snapshot_once() is True
     assert server.market_snapshot == payload
     assert server.market_snapshot_fetched_at > 0
+
+
+def test_diagnostics_exposes_required_worker_cadence_and_data_inventory(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "DATA_DIR", tmp_path)
+    sample = tmp_path / "esp32_1_2026-12-18.csv"
+    sample.write_text("time,temperature,humidity\n12:00:00,24.5,40.0\n", encoding="utf-8")
+    response = client.get("/api/diagnostics")
+    assert response.status_code == 200
+    payload = response.get_json()
+    assert payload["poll_interval_seconds"] == 5
+    assert payload["publish_interval_seconds"] == 300
+    assert payload["full_audit_interval_seconds"] == 86400
+    assert payload["data_file_count"] >= 1
+    assert payload["data_bytes"] >= sample.stat().st_size
+
+
+def test_server_logs_endpoint_returns_bounded_structured_events(client):
+    response = client.get("/api/logs?after=0&limit=5")
+    assert response.status_code == 200
+    payload = response.get_json()
+    assert len(payload["logs"]) <= 5
+    assert isinstance(payload["latest_id"], int)
+    for row in payload["logs"]:
+        assert {"id", "timestamp", "level", "category", "message"} <= set(row)
+
+
+def test_busy_sync_does_not_clear_another_workers_running_state(monkeypatch):
+    monkeypatch.setattr(server, "GITHUB_TOKEN", "test-token")
+    previous = server.runtime.get("sync_in_progress", False)
+    previous_started = server.runtime.get("sync_started_at")
+    assert server.sync_lock.acquire(blocking=False)
+    try:
+        server.runtime["sync_in_progress"] = True
+        server.runtime["sync_started_at"] = "2026-12-18T12:00:00+03:30"
+        assert server.publish_to_github_once() is False
+        assert server.runtime["sync_in_progress"] is True
+        assert server.runtime["sync_started_at"] == "2026-12-18T12:00:00+03:30"
+    finally:
+        server.sync_lock.release()
+        server.runtime["sync_in_progress"] = previous
+        server.runtime["sync_started_at"] = previous_started

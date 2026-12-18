@@ -12,7 +12,7 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="description" content="Resilient smart-home monitoring with two-way local and GitHub data recovery.">
-  <title>PySmartHome • Weather-inspired Smart Home</title>
+  <title>PySmartHome • Smart Home Control Center</title>
   <link rel="preconnect" href="https://cdn.jsdelivr.net">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -20,7 +20,45 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <div class="app-shell" id="app-shell">
+    <aside class="app-sidebar" id="app-sidebar" aria-label="Main navigation">
+      <a class="sidebar-brand" href="#overview" aria-label="PySmartHome overview">
+        <span class="sidebar-brand-mark"><img src="assets/brand/pysmarthome-mark.svg" alt=""></span>
+        <span class="sidebar-brand-copy"><strong>PySmartHome</strong><small>HOME INTELLIGENCE</small></span>
+        <span class="brand-version">4.4</span>
+      </a>
+      <div class="sidebar-group-label">WORKSPACE</div>
+      <nav class="sidebar-nav" id="sidebar-nav">
+        <a class="nav-link active" data-nav-target="#overview" href="#overview"><span class="nav-symbol">⌂</span><span>Overview</span><span class="nav-trailing live-mini-dot"></span></a>
+        <a class="nav-link" data-nav-target="#devices" href="#devices"><span class="nav-symbol">▦</span><span>Devices & Rooms</span><span class="nav-count" id="sidebar-node-count">2</span></a>
+        <a class="nav-link" data-nav-target="#automation" href="#automation"><span class="nav-symbol">⌘</span><span>Automations</span></a>
+        <a class="nav-link" data-nav-target="#energy" href="#energy"><span class="nav-symbol">ϟ</span><span>Energy & Market</span></a>
+        <a class="nav-link" data-nav-target="#analytics" href="#analytics"><span class="nav-symbol">▥</span><span>Analytics</span></a>
+      </nav>
+      <div class="sidebar-group-label">SYSTEM</div>
+      <nav class="sidebar-nav">
+        <a class="nav-link" data-nav-target="#server-operations" href="#server-operations"><span class="nav-symbol">⌁</span><span>Server & Logs</span><span class="nav-live-label">LIVE</span></a>
+        <a class="nav-link" data-nav-target="#sync-overview" href="#sync-overview"><span class="nav-symbol">⟳</span><span>Data Protection</span></a>
+        <a class="nav-link" data-nav-target="#history" href="#history"><span class="nav-symbol">▤</span><span>History & Reports</span></a>
+        <a class="nav-link" data-nav-target="#file-manager" href="#file-manager"><span class="nav-symbol">▧</span><span>Data Files</span></a>
+      </nav>
+      <div class="sidebar-spacer"></div>
+      <div class="sidebar-health-card">
+        <div class="sidebar-health-head"><span class="sidebar-health-pulse"></span><span>HOME STATUS</span><b id="sidebar-home-state">Checking</b></div>
+        <div class="sidebar-health-row"><span>Sampling interval</span><strong>5 sec</strong></div>
+        <div class="sidebar-health-row"><span>Cloud sync</span><strong>5 min</strong></div>
+        <div class="sidebar-health-row"><span>Integrity audit</span><strong>24 hours</strong></div>
+      </div>
+      <div class="sidebar-profile">
+        <div class="profile-avatar">H</div>
+        <div class="profile-copy"><strong>Home Operator</strong><small>Local administrator</small></div>
+        <span class="profile-menu-dot">•••</span>
+      </div>
+    </aside>
+    <button class="sidebar-backdrop" id="sidebar-backdrop" type="button" aria-label="Close navigation"></button>
+    <div class="workspace">
   <header class="topbar glass-panel">
+    <button class="sidebar-toggle icon-button" id="sidebar-toggle" type="button" aria-label="Open navigation" aria-expanded="false">☰</button>
     <div class="brand-block">
       <div class="brand-mark" aria-hidden="true"><img src="assets/brand/pysmarthome-mark.svg" alt=""></div>
       <div>
@@ -30,6 +68,7 @@
     </div>
     <div class="topbar-tools">
       <div class="connection-pill" id="connection-pill"><span class="pulse-dot"></span><span id="connection-text">Detecting connection…</span></div>
+      <label class="global-search" for="global-search"><span>⌕</span><input id="global-search" type="search" placeholder="Jump to a section…" autocomplete="off"><kbd>Ctrl K</kbd></label>
       <div class="clock-block">
         <strong id="iran-clock">--:--:--</strong>
         <span id="iran-date">----</span>
@@ -45,7 +84,8 @@
   </header>
 
   <main class="page-shell">
-    <section class="hero-grid">
+    <div class="workspace-intro"><div><span class="eyebrow">HOME OVERVIEW / LIVE CONTROL PLANE</span><div class="workspace-title-row"><h2>Good evening, Home Operator</h2><span class="greeting-wave">✦</span></div><p>Here is what is happening across your home right now.</p></div><div class="intro-meta"><span class="secure-pill"><i></i> Local network secure</span><span class="intro-updated" id="intro-updated">Waiting for telemetry</span></div></div>
+    <section class="hero-grid" id="overview">
       <div class="hero-card glass-panel">
         <img class="weather-hero-art" src="assets/weather/sun-cloud.svg" alt="" aria-hidden="true">
         <div class="hero-copy">
@@ -94,7 +134,7 @@
       <div class="sync-detail-line" id="sync-detail-line" role="status" aria-live="polite">Waiting for synchronization status…</div>
     </section>
 
-    <section class="market-control glass-panel" id="market-control" aria-labelledby="market-title">
+    <section class="market-control glass-panel" id="energy" aria-labelledby="market-title">
       <div class="section-heading market-heading">
         <div><span class="eyebrow">MARKET DATA / RATE-LIMIT SAFE</span><h3 id="market-title">Market proxy monitor</h3>
         <p class="heading-note">Server-side refresh is locked to a five-minute interval. Dashboard checks only the local cache.</p></div>
@@ -109,8 +149,8 @@
       <div class="market-detail" id="market-detail" role="status" aria-live="polite">Market proxy status will appear after the first server check.</div>
     </section>
 
-    <section class="section-block">
-      <div class="section-heading"><div><span class="eyebrow">ROOM TELEMETRY</span><h3>Live environment</h3></div><span class="section-badge" id="telemetry-refresh">AUTO • 10s</span></div>
+    <section class="section-block" id="devices">
+      <div class="section-heading"><div><span class="eyebrow">ROOM TELEMETRY</span><h3>Live environment</h3></div><span class="section-badge" id="telemetry-refresh">LIVE • 5s</span></div>
       <div class="room-grid">
         <article class="room-card glass-panel" id="room-esp32_1">
           <div class="room-topline"><div class="room-title"><div class="node-logo purple"><img src="assets/nodes/esp32-hub.svg" alt=""></div><div><span class="room-kicker">NODE 01</span><h4>Room 1 <em>• Hub</em></h4></div></div><div class="node-state"><span class="status-dot"></span><span class="node-state-text">OFFLINE</span></div></div>
@@ -144,7 +184,7 @@
       </div>
     </section>
 
-    <section class="dashboard-grid">
+    <section class="dashboard-grid" id="analytics">
       <div class="chart-panel glass-panel">
         <div class="section-heading chart-heading"><div><span class="eyebrow">HISTORY / ANALYTICS</span><h3>Environmental trends</h3></div><div class="chart-summary" id="chart-summary">No data loaded</div></div>
         <div class="chart-controls">
@@ -170,7 +210,7 @@
       </aside>
     </section>
 
-    <section class="outage-panel glass-panel">
+    <section class="outage-panel glass-panel" id="automation">
       <div class="section-heading"><div><span class="eyebrow">POWER PLANNING</span><h3>Scheduled power outage</h3><p class="heading-note">2-hour rolling cycle • Friday normally skipped • schedule shown in Iran time</p></div><button class="outline-button" id="edit-outage-btn" type="button">✎ Edit schedule</button></div>
       <div class="outage-live-grid">
         <div class="outage-main">
@@ -193,7 +233,43 @@
       <div class="reference-banner"><span class="mini-icon violet">◎</span><div><small>ACTIVE CYCLE REFERENCE</small><strong id="reference-banner">Today • 13:00–15:00</strong></div><span class="reference-note">Edit the reference and the entire cycle recalculates.</span></div>
     </section>
 
-    <section class="data-panel glass-panel">
+    <section class="server-ops glass-panel" id="server-operations" aria-labelledby="server-operations-title">
+      <div class="section-heading server-ops-heading">
+        <div><span class="eyebrow">INFRASTRUCTURE / RUNTIME OBSERVABILITY</span><h3 id="server-operations-title">Server operations</h3><p class="heading-note">Live process health, sensor collection, cloud synchronization and server event stream.</p></div>
+        <div class="server-head-state"><span class="live-ring"></span><strong id="server-overall-state">CONNECTING</strong><small id="server-overall-detail">Local runtime status</small></div>
+      </div>
+      <div class="runtime-metrics-grid">
+        <article class="runtime-metric-card"><div class="runtime-metric-top"><span class="runtime-icon violet">◫</span><span class="runtime-card-label">SERVER UPTIME</span><span class="runtime-status-dot" id="runtime-http-dot"></span></div><strong id="runtime-uptime">--</strong><small id="runtime-http-state">HTTP service · checking</small></article>
+        <article class="runtime-metric-card"><div class="runtime-metric-top"><span class="runtime-icon cyan">⌁</span><span class="runtime-card-label">SENSOR COLLECTION</span><span class="runtime-status-dot" id="runtime-sensor-dot"></span></div><strong id="runtime-poll-interval">5 sec</strong><small id="runtime-sensor-state">Independent polling worker</small></article>
+        <article class="runtime-metric-card"><div class="runtime-metric-top"><span class="runtime-icon green">⟳</span><span class="runtime-card-label">GITHUB SYNC</span><span class="runtime-status-dot" id="runtime-sync-dot"></span></div><strong id="runtime-sync-interval">5 min</strong><small id="runtime-sync-state">Waiting for first reconciliation</small></article>
+        <article class="runtime-metric-card"><div class="runtime-metric-top"><span class="runtime-icon amber">⌕</span><span class="runtime-card-label">FULL DATA AUDIT</span><span class="runtime-status-dot" id="runtime-audit-dot"></span></div><strong id="runtime-audit-due">24 hours</strong><small id="runtime-audit-state">Daily integrity verification</small></article>
+        <article class="runtime-metric-card"><div class="runtime-metric-top"><span class="runtime-icon blue">▤</span><span class="runtime-card-label">DATA INVENTORY</span><span class="runtime-status-dot"></span></div><strong id="runtime-data-files">--</strong><small id="runtime-data-size">CSV and JSON files · local</small></article>
+        <article class="runtime-metric-card"><div class="runtime-metric-top"><span class="runtime-icon pink">◈</span><span class="runtime-card-label">LAST SYNC DURATION</span><span class="runtime-status-dot" id="runtime-duration-dot"></span></div><strong id="runtime-sync-duration">--</strong><small id="runtime-sync-last">Last completed operation</small></article>
+      </div>
+      <div class="server-ops-grid">
+        <div class="service-board">
+          <div class="subpanel-heading"><div><span class="eyebrow">ACTIVE SERVICES</span><h4>Runtime services</h4></div><span class="subtle-counter" id="runtime-service-count">0 / 4 healthy</span></div>
+          <div class="service-row" data-service="http"><span class="service-logo service-http">W</span><div class="service-copy"><strong>HTTP API / Waitress</strong><small>Dashboard, diagnostics and local data endpoints</small></div><span class="service-state" id="service-http-state">Checking</span></div>
+          <div class="service-row" data-service="sensors"><span class="service-logo service-sensors">◉</span><div class="service-copy"><strong>ESP32 sensor collector</strong><small>Two independent room pollers · every 5 seconds</small></div><span class="service-state" id="service-sensors-state">Checking</span></div>
+          <div class="service-row" data-service="github"><span class="service-logo service-github">GH</span><div class="service-copy"><strong>GitHub data protection</strong><small>Two-way merge · atomic manifest commit · 5-minute cycle</small></div><span class="service-state" id="service-github-state">Checking</span></div>
+          <div class="service-row" data-service="market"><span class="service-logo service-market">↗</span><div class="service-copy"><strong>Market snapshot proxy</strong><small>Validated local cache · 5-minute provider refresh</small></div><span class="service-state" id="service-market-state">Checking</span></div>
+          <div class="service-footnote"><span class="footnote-icon">i</span><span>Historical file validation runs as a separate daily audit. It does not own or pause the sensor write lock.</span></div>
+        </div>
+        <div class="log-console-card">
+          <div class="log-console-head"><div><span class="eyebrow">LIVE EVENT STREAM</span><h4>Server logs</h4></div><div class="log-live-indicator"><span></span> LIVE</div></div>
+          <div class="log-toolbar">
+            <label class="log-search-wrap"><span>⌕</span><input type="search" id="log-search" placeholder="Filter events…"></label>
+            <select id="log-level-filter" aria-label="Filter by level"><option value="all">All levels</option><option value="INFO">Info</option><option value="WARNING">Warning</option><option value="ERROR">Error</option></select>
+            <select id="log-category-filter" aria-label="Filter by category"><option value="all">All services</option><option value="POLL">Sensors</option><option value="SYNC">GitHub sync</option><option value="AUDIT">Integrity audit</option><option value="SYS">System</option><option value="MARKET">Market</option></select>
+            <button class="log-tool-button" id="log-pause-btn" type="button">Ⅱ Pause</button>
+          </div>
+          <div class="log-terminal" id="server-log-list" role="log" aria-live="polite" aria-relevant="additions text"><div class="log-placeholder"><span class="terminal-spinner"></span><strong>Connecting to server event stream</strong><small>Live sensor readings and server activity will appear here.</small></div></div>
+          <div class="log-console-foot"><span id="log-status">Waiting for log events…</span><div><button class="text-tool-button" id="log-clear-btn" type="button">Clear view</button><button class="text-tool-button" id="log-bottom-btn" type="button">Latest ↓</button></div></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="data-panel glass-panel" id="history">
       <div class="section-heading"><div><span class="eyebrow">RAW TELEMETRY</span><h3>Recent measurements</h3></div><button class="outline-button" id="view-table-btn" type="button">▤ View table</button></div>
       <div class="table-wrap"><table><thead><tr><th>Date</th><th>Time</th><th>Node</th><th>Temperature</th><th>Humidity</th></tr></thead><tbody id="data-table-body"></tbody></table><div class="table-empty hidden" id="table-empty">No measurements for this selection.</div></div>
     </section>
@@ -235,6 +311,8 @@
     <div class="modal-card glass-panel wide-modal"><button class="modal-close" id="close-data-modal" type="button">×</button><div class="eyebrow">DATA INSPECTOR</div><h3>Measurement table</h3><div class="table-wrap modal-table"><table><thead><tr><th>Date</th><th>Time</th><th>Node</th><th>Temperature</th><th>Humidity</th></tr></thead><tbody id="modal-table-body"></tbody></table></div></div>
   </dialog>
 
+    </div><!-- /.workspace -->
+  </div><!-- /.app-shell -->
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@2.2.0/dist/chartjs-plugin-zoom.min.js"></script>
   <script src="bg.js" defer></script>

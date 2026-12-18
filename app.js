@@ -4,7 +4,7 @@
   const CONFIG = {
     timezone: 'Asia/Tehran',
     tempAlertDefault: 35,
-    refreshMs: 8000,
+    refreshMs: 5000,
     chartMaxPoints: 2500,
   };
 
@@ -23,6 +23,13 @@
     files: [],
     sync: null,
     syncBusy: false,
+    diagnostics: null,
+    logs: [],
+    logLastId: 0,
+    logPaused: false,
+    logClearedAt: 0,
+    logFetchBusy: false,
+    operationsBusy: false,
   };
 
   const THEMES = ['midnight','cyberpunk','ocean','aurora','forest','sunset','candy','retro','matrix','light'];
@@ -73,6 +80,31 @@
     const m = Math.floor((total % 3600) / 60);
     const s = total % 60;
     return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }
+
+  function formatBytes(value) {
+    const bytes = Math.max(0, Number(value) || 0);
+    if (bytes < 1024) return `${bytes} B`;
+    const units = ['KB', 'MB', 'GB', 'TB'];
+    let size = bytes / 1024, index = 0;
+    while (size >= 1024 && index < units.length - 1) { size /= 1024; index += 1; }
+    return `${size.toFixed(size >= 100 ? 0 : size >= 10 ? 1 : 2)} ${units[index]}`;
+  }
+
+  function normalizeVisualState(status) {
+    return ({ warning: 'warn', error: 'bad' })[status] || status;
+  }
+
+  function setServiceState(id, label, status = 'neutral') {
+    const element = $(id);
+    if (!element) return;
+    element.textContent = label;
+    element.dataset.state = normalizeVisualState(status);
+  }
+
+  function setRuntimeDot(id, status = 'ok') {
+    const element = $(id);
+    if (element) element.dataset.state = normalizeVisualState(status);
   }
 
   function safeJson(response) {
@@ -774,6 +806,225 @@
     }
   }
 
+  // ---- operations console / live server event stream ----
+  async function refreshOperationsStatus() {
+    if (state.operationsBusy) return;
+    if (state.mode !== 'local') {
+      setText('server-overall-state', 'PUBLIC SNAPSHOT MODE');
+      setText('server-overall-detail', 'Live runtime details are available on the local PC server.');
+      setText('runtime-uptime', 'STATIC');
+      setText('runtime-http-state', 'Public GitHub Pages mirror');
+      setText('runtime-poll-interval', '5 sec');
+      setText('runtime-sensor-state', 'Published sensor snapshots only');
+      setText('runtime-sync-interval', '5 min');
+      setText('runtime-sync-state', 'Cloud sync is performed by the local PC');
+      setText('runtime-audit-due', '24 hours');
+      setText('runtime-audit-state', 'Daily audit runs on the local PC');
+      setText('runtime-data-files', 'STATIC');
+      setText('runtime-data-size', 'Public data snapshot');
+      setText('runtime-sync-duration', '--');
+      setText('runtime-sync-last', 'Local server only');
+      setServiceState('service-http-state', 'PUBLIC', 'ok');
+      setServiceState('service-sensors-state', 'SNAPSHOT', 'neutral');
+      setServiceState('service-github-state', 'LOCAL SERVER', 'neutral');
+      setServiceState('service-market-state', 'LOCAL SERVER', 'neutral');
+      setText('runtime-service-count', '1 / 4 local services');
+      ['runtime-http-dot','runtime-sensor-dot','runtime-sync-dot','runtime-audit-dot','runtime-duration-dot'].forEach(id => setRuntimeDot(id, 'neutral'));
+      setText('sidebar-home-state', 'Snapshot');
+      return;
+    }
+
+    state.operationsBusy = true;
+    try {
+      const response = await fetchWithTimeout('/api/diagnostics', {}, 4500);
+      const diag = await safeJson(response);
+      state.diagnostics = diag;
+      const sync = diag.github_sync || {};
+      const nodes = state.dashboard?.nodes || {};
+      const nodeList = Object.values(nodes);
+      const online = nodeList.filter(node => node?.online).length;
+      const total = nodeList.length;
+      const latestPoll = diag.last_poll ? Date.parse(diag.last_poll) : 0;
+      const pollFresh = latestPoll > 0 && (Date.now() - latestPoll) < Math.max(15000, (Number(diag.poll_interval_seconds) || 5) * 3 * 1000);
+      const syncEnabled = Boolean(diag.github_sync_enabled);
+      const authProblem = Boolean(sync.auth_required) || /401|403|permission|credential|token/i.test(String(diag.publish_error || sync.last_error || ''));
+      const syncProblem = Boolean(diag.publish_error || sync.last_error);
+      const auditAt = diag.next_full_audit_at ? Date.parse(diag.next_full_audit_at) : 0;
+      const auditRemaining = auditAt ? Math.max(0, Math.ceil((auditAt - Date.now()) / 1000)) : Number(diag.full_audit_interval_seconds) || 86400;
+      const lastSync = diag.last_publish ? formatRelative(diag.last_publish) : 'Not completed yet';
+      const lastAudit = diag.last_full_audit_at ? formatRelative(diag.last_full_audit_at) : 'First full audit is scheduled 24 hours after startup';
+      const fileCount = Number(diag.data_file_count) || 0;
+      const dataBytes = Number(diag.data_bytes) || 0;
+
+      setText('runtime-uptime', formatDuration(diag.uptime_seconds));
+      setText('runtime-http-state', `HTTP API online · port ${diag.port || 5000}`);
+      setRuntimeDot('runtime-http-dot', 'ok');
+
+      setText('runtime-poll-interval', `${Number(diag.poll_interval_seconds) || 5} sec`);
+      setText('runtime-sensor-state', `${Number(diag.poll_cycles) || 0} cycles · ${pollFresh ? 'last cycle ' + formatRelative(diag.last_poll) : 'waiting for fresh poll'}`);
+      setRuntimeDot('runtime-sensor-dot', pollFresh ? (online === total && total > 0 ? 'ok' : 'warning') : 'error');
+
+      setText('runtime-sync-interval', diag.sync_in_progress ? 'SYNCING' : `${Math.round((Number(diag.publish_interval_seconds) || 300) / 60)} min`);
+      setText('runtime-sync-state', !syncEnabled
+        ? 'Not configured · local telemetry remains active'
+        : diag.sync_in_progress
+          ? `Reconciliation in progress · started ${diag.sync_started_at ? formatRelative(diag.sync_started_at) : 'now'}`
+          : `${lastSync}${syncProblem ? ' · last result needs attention' : ' · scheduled reconciliation'}`);
+      setRuntimeDot('runtime-sync-dot', !syncEnabled ? 'neutral' : diag.sync_in_progress ? 'warning' : syncProblem ? 'error' : diag.publish_ok === true ? 'ok' : 'neutral');
+
+      setText('runtime-audit-due', diag.next_full_audit_at ? formatDuration(auditRemaining) : '24 hours');
+      setText('runtime-audit-state', `${lastAudit}${sync.last_full_audit_files ? ` · ${formatNumber(sync.last_full_audit_files)} files checked` : ''}`);
+      setRuntimeDot('runtime-audit-dot', sync.last_full_audit_error ? 'error' : auditRemaining <= 3600 ? 'warning' : 'ok');
+
+      setText('runtime-data-files', `${formatNumber(fileCount)} files`);
+      setText('runtime-data-size', `${formatBytes(dataBytes)} · local data directory`);
+      setText('runtime-sync-duration', diag.last_sync_duration_seconds == null ? '--' : `${Number(diag.last_sync_duration_seconds).toFixed(1)}s`);
+      const result = diag.last_sync_result || {};
+      setText('runtime-sync-last', `${lastSync} · ↑${result.uploaded || 0} ↓${result.downloaded || 0} ∪${result.merged || 0}`);
+      setRuntimeDot('runtime-duration-dot', diag.last_sync_duration_seconds == null ? 'neutral' : syncProblem ? 'warning' : 'ok');
+
+      const sensorState = !pollFresh ? 'STALE' : total === 0 ? 'POLLING' : online === total ? `${online}/${total} ONLINE` : `${online}/${total} ONLINE`;
+      setServiceState('service-http-state', 'HEALTHY', 'ok');
+      setServiceState('service-sensors-state', sensorState, !pollFresh || online < total ? 'warning' : 'ok');
+      setServiceState('service-github-state', !syncEnabled ? 'LOCAL ONLY' : authProblem ? 'AUTH REQUIRED' : diag.sync_in_progress ? 'SYNCING' : syncProblem ? 'DEGRADED' : diag.publish_ok === true ? 'PROTECTED' : 'WAITING', !syncEnabled ? 'neutral' : authProblem || syncProblem ? 'warning' : diag.publish_ok === true ? 'ok' : 'neutral');
+      const marketHealthy = Boolean(diag.market_proxy_ready) && Number(diag.market_proxy_age_seconds ?? 999999) <= Number(diag.market_max_age_seconds || 900);
+      setServiceState('service-market-state', marketHealthy ? 'HEALTHY' : diag.market_proxy_ready ? 'STALE' : 'WAITING', marketHealthy ? 'ok' : 'warning');
+      const healthyCount = 1 + (pollFresh && total > 0 && online === total ? 1 : 0) + (syncEnabled && diag.publish_ok === true && !syncProblem ? 1 : 0) + (marketHealthy ? 1 : 0);
+      setText('runtime-service-count', `${healthyCount} / 4 healthy`);
+
+      const overall = !pollFresh || online < total ? 'TELEMETRY DEGRADED' : authProblem ? 'CLOUD SYNC NEEDS ATTENTION' : 'SYSTEM OPERATIONAL';
+      setText('server-overall-state', overall);
+      setText('server-overall-detail', `${online}/${Math.max(1,total)} sensor nodes online · polling every ${diag.poll_interval_seconds || 5}s`);
+      setText('sidebar-home-state', !pollFresh || online < total ? 'Degraded' : 'Online');
+      setText('sidebar-node-count', `${online}/${total || 2}`);
+      setText('intro-updated', `Live · updated ${formatRelative(diag.generated_at)}`);
+    } catch (error) {
+      setText('server-overall-state', 'DIAGNOSTICS UNAVAILABLE');
+      setText('server-overall-detail', error.message || 'Could not reach the local diagnostics endpoint.');
+      setServiceState('service-http-state', 'OFFLINE', 'error');
+      setRuntimeDot('runtime-http-dot', 'error');
+      setText('runtime-http-state', 'Diagnostics endpoint unavailable');
+    } finally {
+      state.operationsBusy = false;
+    }
+  }
+
+  async function refreshServerLogs() {
+    if (state.mode !== 'local') {
+      const root = $('server-log-list');
+      if (root) root.innerHTML = '<div class="log-placeholder"><strong>Local server event stream</strong><small>Open the dashboard on the PC running PySmartHome to view live sensor polls and server activity.</small></div>';
+      setText('log-status', 'Not available on the public static mirror');
+      return;
+    }
+    if (state.logFetchBusy) return;
+    state.logFetchBusy = true;
+    try {
+      const response = await fetchWithTimeout(`/api/logs?after=${state.logLastId}&limit=300`, {}, 4000);
+      const payload = await safeJson(response);
+      const incoming = Array.isArray(payload.logs) ? payload.logs : [];
+      if (incoming.length) {
+        state.logs.push(...incoming);
+        state.logLastId = Math.max(state.logLastId, ...incoming.map(row => Number(row.id) || 0));
+        if (state.logs.length > 600) state.logs.splice(0, state.logs.length - 600);
+        if (!state.logPaused) renderServerLogs();
+      } else if (state.logLastId === 0 && Number(payload.latest_id) > 0) {
+        state.logLastId = Number(payload.latest_id);
+      }
+      if (!state.logs.length) renderServerLogs();
+    } catch (error) {
+      setText('log-status', `Log stream unavailable · ${error.message}`);
+    } finally {
+      state.logFetchBusy = false;
+    }
+  }
+
+  function renderServerLogs() {
+    const root = $('server-log-list');
+    if (!root || state.mode !== 'local') return;
+    const nearBottom = root.scrollHeight - root.scrollTop - root.clientHeight < 70;
+    const query = String($('log-search')?.value || '').trim().toLowerCase();
+    const level = $('log-level-filter')?.value || 'all';
+    const category = $('log-category-filter')?.value || 'all';
+    const rows = state.logs.filter(row => {
+      if (Number(row.id) <= state.logClearedAt) return false;
+      if (level !== 'all' && String(row.level).toUpperCase() !== level) return false;
+      if (category !== 'all' && String(row.category).toUpperCase() !== category) return false;
+      if (query && !`${row.message || ''} ${row.category || ''} ${row.level || ''}`.toLowerCase().includes(query)) return false;
+      return true;
+    });
+    root.replaceChildren();
+    if (!rows.length) {
+      const placeholder = document.createElement('div');
+      placeholder.className = 'log-placeholder';
+      const title = document.createElement('strong');
+      title.textContent = state.logs.length ? 'No events match these filters' : 'Waiting for server events';
+      const detail = document.createElement('small');
+      detail.textContent = state.logs.length ? 'Change the level, service, or search filters.' : 'Live sensor readings and server activity will appear here.';
+      placeholder.append(title, detail);
+      root.appendChild(placeholder);
+    } else {
+      for (const row of rows.slice(-300)) {
+        const line = document.createElement('div');
+        line.className = 'log-row';
+        line.dataset.level = String(row.level || 'INFO').toUpperCase();
+        const time = document.createElement('span');
+        time.className = 'log-time';
+        time.textContent = String(row.timestamp || '').slice(11, 19) || '--:--:--';
+        const levelNode = document.createElement('span');
+        levelNode.className = 'log-level';
+        levelNode.textContent = String(row.level || 'INFO').toUpperCase().slice(0, 8);
+        const categoryNode = document.createElement('span');
+        categoryNode.className = 'log-category';
+        categoryNode.textContent = String(row.category || 'SYS').toUpperCase().slice(0, 8);
+        const message = document.createElement('span');
+        message.className = 'log-message';
+        message.textContent = String(row.message || '');
+        line.append(time, levelNode, categoryNode, message);
+        root.appendChild(line);
+      }
+    }
+    if (nearBottom || state.logs.length <= 1) root.scrollTop = root.scrollHeight;
+    setText('log-status', `${rows.length} shown · ${state.logs.length} buffered · latest #${state.logLastId}${state.logPaused ? ' · paused' : ''}`);
+  }
+
+  function initNavigation() {
+    const shell = $('app-shell');
+    const closeMobile = () => { document.body.classList.remove('nav-open'); $('sidebar-toggle')?.setAttribute('aria-expanded', 'false'); };
+    $('sidebar-toggle')?.addEventListener('click', () => {
+      document.body.classList.toggle('nav-open');
+      $('sidebar-toggle')?.setAttribute('aria-expanded', document.body.classList.contains('nav-open') ? 'true' : 'false');
+    });
+    $('sidebar-backdrop')?.addEventListener('click', closeMobile);
+    qsa('.nav-link[data-nav-target]').forEach(link => link.addEventListener('click', () => closeMobile()));
+    $('global-search')?.addEventListener('input', event => {
+      const query = event.target.value.trim().toLowerCase();
+      const links = qsa('.nav-link[data-nav-target]');
+      links.forEach(link => { link.hidden = Boolean(query) && !link.textContent.toLowerCase().includes(query); });
+      if (!query) links.forEach(link => { link.hidden = false; });
+    });
+    $('global-search')?.addEventListener('keydown', event => {
+      if (event.key !== 'Enter') return;
+      const first = qsa('.nav-link[data-nav-target]').find(link => !link.hidden);
+      if (first) { first.click(); $('global-search').blur(); }
+    });
+    document.addEventListener('keydown', event => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        $('global-search')?.focus();
+      }
+      if (event.key === 'Escape' && document.body.classList.contains('nav-open')) closeMobile();
+    });
+    const sections = qsa('main.page-shell > section[id]');
+    if ('IntersectionObserver' in window) {
+      const observer = new IntersectionObserver(entries => {
+        const visible = entries.filter(entry => entry.isIntersecting).sort((a,b) => b.intersectionRatio - a.intersectionRatio)[0];
+        if (!visible) return;
+        qsa('.nav-link[data-nav-target]').forEach(link => link.classList.toggle('active', link.dataset.navTarget === `#${visible.target.id}`));
+      }, { rootMargin: '-18% 0px -65% 0px', threshold: [0, .1, .25, .5] });
+      sections.forEach(section => observer.observe(section));
+    }
+  }
+
   function registerServiceWorker() {
     if (!('serviceWorker' in navigator)) return;
     if (location.protocol !== 'https:' && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') return;
@@ -826,6 +1077,22 @@
       const button = event.target.closest('[data-file-action]');
       if (button) handleFileAction(button.dataset.fileAction, button.dataset.fileName);
     });
+    $('log-search')?.addEventListener('input', renderServerLogs);
+    $('log-level-filter')?.addEventListener('change', renderServerLogs);
+    $('log-category-filter')?.addEventListener('change', renderServerLogs);
+    $('log-pause-btn')?.addEventListener('click', () => {
+      state.logPaused = !state.logPaused;
+      $('log-pause-btn').textContent = state.logPaused ? '▶ Resume' : 'Ⅱ Pause';
+      if (!state.logPaused) renderServerLogs();
+      else setText('log-status', `${state.logs.length} buffered · stream paused in view`);
+    });
+    $('log-clear-btn')?.addEventListener('click', () => {
+      state.logClearedAt = state.logLastId;
+      state.logs = [];
+      renderServerLogs();
+    });
+    $('log-bottom-btn')?.addEventListener('click', () => { const root = $('server-log-list'); if (root) root.scrollTop = root.scrollHeight; });
+    initNavigation();
     window.addEventListener('resize',()=>state.chart?.resize());
   }
 
@@ -893,13 +1160,16 @@
     toggleClass('file-manager', 'hidden', state.mode !== 'local');
     if ($('admin-key')) $('admin-key').value = sessionStorage.getItem('psh-admin-key') || '';
     registerServiceWorker();
-    await Promise.all([refreshDashboard(),refreshOutage(),renderChart(),refreshSyncStatus(),refreshMarketPanel()]);
+    await refreshDashboard();
+    await Promise.all([refreshOutage(),renderChart(),refreshSyncStatus(),refreshMarketPanel(),refreshOperationsStatus(),refreshServerLogs()]);
     if (state.mode === 'local') await refreshFiles();
     setInterval(refreshDashboard,CONFIG.refreshMs);
     setInterval(refreshOutage,60000);
     setInterval(renderChart,30000);
     setInterval(refreshSyncStatus,30000);
     setInterval(refreshMarketPanel,15000);
+    setInterval(refreshOperationsStatus,10000);
+    setInterval(refreshServerLogs,3000);
     setInterval(tickMarketCountdown,1000);
   }
 

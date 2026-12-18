@@ -76,6 +76,16 @@ The project intentionally separates sensor firmware from the dashboard and serve
 - **Static-site compatible:** the public dashboard reads committed files and does not need a GitHub token in browser code.
 - **Extendable:** the JSON sensor endpoint is intentionally simple and the API/data formats are documented.
 
+## Latest runtime update (4.4.0)
+
+- Sensor readings are collected and appended to the current Iran-time daily CSV every **5 seconds**. The live server log records each successful reading and poll error.
+- Local/GitHub data reconciliation runs every **5 minutes** in a worker independent of sensor collection. A long first-time historical recovery no longer stalls fresh sensor samples.
+- A local integrity worker validates every managed CSV/JSON file and the manifest every **24 hours**, independently of GitHub credentials or network access. On first launch without an earlier audit record, the first scan is scheduled 24 hours after startup; the five-minute cloud sync runs independently.
+- The local dashboard includes a responsive operations workspace and a live, filterable server log console (`/api/logs`).
+- When applying an update to an existing installation, retain its `data/`, `.env`, and `config.txt` files. The release overlay deliberately excludes personal credentials and live data.
+
+See [the Persian 4.4.0 upgrade guide](UPDATE_4.4.0_FA.md) for safe upgrade steps.
+
 ## Capabilities
 
 ### Sensor telemetry

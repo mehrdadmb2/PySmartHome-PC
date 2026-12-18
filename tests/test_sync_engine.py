@@ -280,3 +280,86 @@ def test_github_403_bad_credentials_is_authentication_not_permissions(tmp_path):
     assert result["error_kind"] == "authentication"
     assert result["auth_required"] is True
     assert result["state"]["auth_http_status"] == 403
+
+
+def test_sensor_sample_appended_during_sync_is_preserved_in_local_and_cloud_copy(tmp_path, monkeypatch):
+    import sync_engine
+
+    name = "esp32_1_2026-12-18.csv"
+    initial = b"time,temperature,humidity\n12:00:00,23.0,40.0\n"
+    appended = b"12:00:05,23.1,40.2\n"
+    path = tmp_path / name
+    path.write_bytes(initial)
+    engine, fake = make_engine(tmp_path, {name: initial})
+    original_read = engine._read_local_files
+    injected = {"done": False}
+
+    def read_then_append(force_validate=False):
+        snapshot = original_read(force_validate=force_validate)
+        if not injected["done"]:
+            with path.open("ab") as handle:
+                handle.write(appended)
+            injected["done"] = True
+        return snapshot
+
+    monkeypatch.setattr(engine, "_read_local_files", read_then_append)
+    result = engine.sync_once()
+    assert result["ok"] is True
+    local_rows = parse_sensor_csv(path.read_bytes())
+    remote_rows = parse_sensor_csv(fake.current_files()[name])
+    assert [row["time"] for row in local_rows] == ["12:00:00", "12:00:05"]
+    assert [row["time"] for row in remote_rows] == ["12:00:00", "12:00:05"]
+
+
+def test_deep_audit_forces_full_validation_and_persists_timestamp(tmp_path, monkeypatch):
+    import sync_engine
+
+    name = "esp32_s3_2026-12-18.csv"
+    raw = b"time,temperature,humidity\n12:00:00,27.0,35.0\n"
+    (tmp_path / name).write_bytes(raw)
+    engine, _ = make_engine(tmp_path, {name: raw})
+    assert engine.sync_once()["ok"] is True
+
+    calls = []
+    original_validate = sync_engine.validate_managed_file
+
+    def tracked_validate(filename, contents):
+        calls.append(filename)
+        return original_validate(filename, contents)
+
+    monkeypatch.setattr(sync_engine, "validate_managed_file", tracked_validate)
+    result = engine.sync_once(deep_audit=True)
+    assert result["ok"] is True
+    assert name in calls
+    assert result["last_full_audit_at"]
+    state = engine.status()
+    assert state["last_full_audit_at"] == result["last_full_audit_at"]
+    assert state["last_full_audit_files"] >= 1
+
+
+def test_local_integrity_audit_runs_without_github_and_detects_missing_or_invalid_files(tmp_path):
+    good_name = "esp32_1_2026-12-18.csv"
+    bad_name = "esp32_s3_2026-12-18.csv"
+    good_raw = b"time,temperature,humidity\n12:00:00,24.0,41.0\n"
+    (tmp_path / good_name).write_bytes(good_raw)
+    (tmp_path / bad_name).write_bytes(b"not,a,sensor,csv\ninvalid\n")
+    # The manifest is intentionally local-only here: no GitHub credentials or
+    # network requests are needed to audit the data folder.
+    (tmp_path / "sync_manifest.json").write_text(jsonlib.dumps({
+        "schema_version": 1,
+        "files": {good_name: {"sha256": hashlib.sha256(good_raw).hexdigest()},
+                  "esp32_1_2026-12-17.csv": {"sha256": "0" * 64}},
+    }), encoding="utf-8")
+    engine = GitHubSyncEngine(
+        data_dir=tmp_path, owner="test", repo="repo", branch="main", token="",
+    )
+
+    result = engine.audit_local_store()
+
+    assert result["ok"] is False
+    assert result["files_checked"] >= 3
+    assert bad_name in result["invalid_files"]
+    assert "esp32_1_2026-12-17.csv" in result["invalid_files"]
+    state = engine.status()
+    assert state["last_full_audit_at"] == result["last_full_audit_at"]
+    assert state["last_full_audit_error"]

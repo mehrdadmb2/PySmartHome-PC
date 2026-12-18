@@ -95,7 +95,7 @@ class GitHubSyncEngine:
             "Accept": "application/vnd.github+json",
             "Authorization": f"Bearer {self.token}",
             "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "PySmartHome-PC/4.3.0",
+            "User-Agent": "PySmartHome-PC/4.4.0",
         }
 
     def _request(
@@ -224,42 +224,48 @@ class GitHubSyncEngine:
             pass
         return {}
 
-    def _read_local_files(self) -> tuple[dict[str, bytes], dict[str, str]]:
+    def _read_local_files(self, force_validate: bool = False) -> tuple[dict[str, bytes], dict[str, str]]:
+        """Take a stable byte snapshot; never hold the sensor write lock while parsing.
+
+        Full 24-hour audits may parse large historical CSV files. Validation is
+        intentionally outside ``io_lock`` so the five-second sensor collector
+        can continue appending new samples while an audit runs.
+        """
         files: dict[str, bytes] = {}
         invalid: dict[str, str] = {}
         self.data_dir.mkdir(parents=True, exist_ok=True)
         with self.io_lock:
             try:
                 paths = list(self.data_dir.iterdir())
+                cached_manifest = self._load_local_manifest()
             except OSError as exc:
                 raise GitHubSyncError(f"Cannot scan local data directory: {exc}") from exc
+        cached_entries = cached_manifest.get("files", {})
 
-            # A local manifest is a validation cache. SHA-256 is cheap compared
-            # with parsing millions of historical CSV rows; exact matches to a
-            # previously validated file can be trusted without reparsing it.
-            cached_manifest = self._load_local_manifest()
-            cached_entries = cached_manifest.get("files", {})
-
-            for path in paths:
-                if not path.is_file() or not self._managed_name(path.name):
-                    continue
-                try:
+        for path in paths:
+            if not path.is_file() or not self._managed_name(path.name):
+                continue
+            try:
+                # Lock only for the actual read. A concurrent append either
+                # happens before this snapshot or after it; it is never torn.
+                with self.io_lock:
                     raw = path.read_bytes()
-                    cached = cached_entries.get(path.name)
-                    cached_hash = cached.get("sha256") if isinstance(cached, dict) else None
-                    cached_size = cached.get("size_bytes") if isinstance(cached, dict) else None
-                    digest = hashlib.sha256(raw).hexdigest()
-                    is_trusted_unchanged = (
-                        isinstance(cached_hash, str)
-                        and digest == cached_hash
-                        and (cached_size is None or cached_size == len(raw))
-                        and b"\x00" not in raw
-                    )
-                    if not is_trusted_unchanged:
-                        validate_managed_file(path.name, raw)
-                    files[path.name] = raw
-                except (OSError, ValueError) as exc:
-                    invalid[path.name] = str(exc)
+                cached = cached_entries.get(path.name)
+                cached_hash = cached.get("sha256") if isinstance(cached, dict) else None
+                cached_size = cached.get("size_bytes") if isinstance(cached, dict) else None
+                digest = hashlib.sha256(raw).hexdigest()
+                is_trusted_unchanged = (
+                    not force_validate
+                    and isinstance(cached_hash, str)
+                    and digest == cached_hash
+                    and (cached_size is None or cached_size == len(raw))
+                    and b"\x00" not in raw
+                )
+                if not is_trusted_unchanged:
+                    validate_managed_file(path.name, raw)
+                files[path.name] = raw
+            except (OSError, ValueError) as exc:
+                invalid[path.name] = str(exc)
         return files, invalid
 
     def _write_local_file(self, name: str, raw: bytes) -> bool:
@@ -365,14 +371,15 @@ class GitHubSyncEngine:
                             current, _ = merge_sensor_csv(current, backup)
                         else:
                             current = merge_json_data(name, current, backup)
-                        self.logger.warning("Merged %s with its last verified manifest revision", name)
+                        self._baseline_reconciled = getattr(self, "_baseline_reconciled", 0) + 1
+                        self.logger.debug("Merged %s with its last verified manifest revision", name)
                 return current
             except ValueError:
                 backup = self._expected_backup(expected)
                 if backup is not None:
                     try:
                         validate_managed_file(name, backup)
-                        self.logger.warning("Remote %s failed validation; recovered its last verified revision", name)
+                        self.logger.debug("Remote %s failed validation; recovered its last verified revision", name)
                         return backup
                     except ValueError:
                         pass
@@ -386,7 +393,7 @@ class GitHubSyncEngine:
         if backup is not None:
             try:
                 validate_managed_file(name, backup)
-                self.logger.warning("Remote %s is missing; recovered it from the manifest backup", name)
+                self.logger.info("Recovered missing remote history file %s from its verified manifest backup", name)
                 return backup
             except ValueError:
                 return None
@@ -482,6 +489,9 @@ class GitHubSyncEngine:
             "auth_error_kind": None,
             "auth_http_status": None,
             "auth_token_fingerprint": None,
+            "last_full_audit_at": None,
+            "last_full_audit_files": 0,
+            "last_full_audit_error": None,
         }
         try:
             value = json.loads(self.state_path.read_text(encoding="utf-8"))
@@ -494,19 +504,134 @@ class GitHubSyncEngine:
     def _save_state(self, value: dict[str, Any]) -> None:
         try:
             self.data_dir.mkdir(parents=True, exist_ok=True)
-            temporary = self.state_path.with_suffix(".tmp")
-            temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
-            os.replace(temporary, self.state_path)
+            temporary = self.state_path.with_name(
+                f".{self.state_path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+            )
+            with self.io_lock:
+                current: dict[str, Any] = {}
+                try:
+                    loaded = json.loads(self.state_path.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        current = loaded
+                except (OSError, json.JSONDecodeError, TypeError):
+                    pass
+
+                merged = {**current, **value}
+                # Sync and the independent 24-hour auditor may finish close
+                # together. Preserve whichever operation has the newer marker
+                # so a stale in-memory snapshot cannot erase the other result.
+                groups = (
+                    (("last_attempt_at", "last_success_at"), (
+                        "last_attempt_at", "last_success_at", "last_error", "last_error_kind",
+                        "auth_required", "auth_error_kind", "auth_http_status", "auth_token_fingerprint",
+                        "consecutive_failures", "uploaded", "downloaded", "merged", "recovered",
+                        "baseline_reconciled", "remote_files", "local_files", "pending_local",
+                        "pending_known", "last_commit",
+                    )),
+                    (("last_full_audit_at",), (
+                        "last_full_audit_at", "last_full_audit_files", "last_full_audit_error",
+                        "last_full_audit_invalid_files", "last_full_audit_duration_seconds",
+                    )),
+                )
+                for markers, keys in groups:
+                    current_marker = max((str(current.get(key) or "") for key in markers), default="")
+                    incoming_marker = max((str(value.get(key) or "") for key in markers), default="")
+                    if current_marker and current_marker > incoming_marker:
+                        for key in keys:
+                            if key in current:
+                                merged[key] = current[key]
+
+                with temporary.open("w", encoding="utf-8", newline="\n") as handle:
+                    handle.write(json.dumps(merged, ensure_ascii=False, indent=2))
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(temporary, self.state_path)
         except OSError as exc:
             self.logger.warning("Could not persist sync status: %s", exc)
 
     def status(self) -> dict[str, Any]:
         return self._load_state()
 
-    def sync_once(self) -> dict[str, Any]:
+    def audit_local_store(self) -> dict[str, Any]:
+        """Validate every managed local data file without depending on GitHub."""
         state = self._load_state()
+        started = time.monotonic()
+        invalid: dict[str, str] = {}
+        try:
+            files, invalid = self._read_local_files(force_validate=True)
+
+            # The manifest is part of the local integrity boundary too. It is
+            # deliberately checked separately because it is not a sensor file.
+            manifest_path = self.data_dir / MANIFEST_NAME
+            cached_manifest = self._load_local_manifest()
+            if manifest_path.exists() and not cached_manifest:
+                invalid[MANIFEST_NAME] = "manifest is unreadable or has an unsupported schema"
+
+            expected_files = cached_manifest.get("files", {}) if isinstance(cached_manifest, dict) else {}
+            for name in expected_files if isinstance(expected_files, dict) else ():
+                if self._managed_name(name) and not (self.data_dir / name).is_file():
+                    invalid[name] = "file is listed in the manifest but missing locally"
+
+            completed_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            checked = len(files) + len(invalid)
+            error_summary = (
+                f"{len(invalid)} integrity issue(s): " + ", ".join(sorted(invalid)[:8])
+                if invalid else None
+            )
+            state.update({
+                "last_full_audit_at": completed_at,
+                "last_full_audit_files": checked,
+                "last_full_audit_error": error_summary,
+                "last_full_audit_invalid_files": sorted(invalid)[:100],
+                "last_full_audit_duration_seconds": round(time.monotonic() - started, 2),
+            })
+            self._save_state(state)
+            result = {
+                "ok": not invalid,
+                "files_checked": checked,
+                "valid_files": len(files),
+                "invalid_files": invalid,
+                "last_full_audit_at": completed_at,
+                "duration_seconds": round(time.monotonic() - started, 2),
+            }
+            if invalid:
+                self.logger.warning(
+                    "24-hour local data integrity audit completed with %s issue(s) across %s files",
+                    len(invalid), checked,
+                )
+            else:
+                self.logger.info(
+                    "24-hour local data integrity audit passed • files=%s • duration=%.2fs",
+                    checked, result["duration_seconds"],
+                )
+            return result
+        except Exception as exc:
+            completed_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            state.update({
+                "last_full_audit_at": completed_at,
+                "last_full_audit_files": len(invalid),
+                "last_full_audit_error": str(exc),
+                "last_full_audit_invalid_files": sorted(invalid)[:100],
+                "last_full_audit_duration_seconds": round(time.monotonic() - started, 2),
+            })
+            self._save_state(state)
+            self.logger.exception("24-hour local data integrity audit failed")
+            return {
+                "ok": False,
+                "files_checked": len(invalid),
+                "valid_files": 0,
+                "invalid_files": invalid,
+                "error": str(exc),
+                "last_full_audit_at": completed_at,
+                "duration_seconds": round(time.monotonic() - started, 2),
+            }
+
+    def sync_once(self, deep_audit: bool = False) -> dict[str, Any]:
+        """Run one safe two-way sync; deep_audit validates every local data file."""
+        state = self._load_state()
+        self._baseline_reconciled = 0
         fingerprint = self._token_fingerprint()
-        counts = {"uploaded": 0, "downloaded": 0, "merged": 0, "recovered": 0}
+        counts = {"uploaded": 0, "downloaded": 0, "merged": 0, "recovered": 0, "baseline_reconciled": 0}
 
         # A rejected credential is a configuration problem, not a transient
         # outage. Avoid hammering the GitHub API with the same invalid token.
@@ -520,6 +645,7 @@ class GitHubSyncEngine:
                 "error_kind": state.get("auth_error_kind") or "authentication",
                 "auth_http_status": state.get("auth_http_status"),
                 "state": state,
+                "last_full_audit_at": state.get("last_full_audit_at"),
                 **counts,
             }
         if state.get("auth_required"):
@@ -542,8 +668,9 @@ class GitHubSyncEngine:
             final_local: dict[str, bytes] = {}
             final_manifest_raw = b""
             for round_number in range(1, self.max_ref_attempts + 1):
-                counts = {"uploaded": 0, "downloaded": 0, "merged": 0, "recovered": 0}
-                local_files, invalid_local = self._read_local_files()
+                counts = {"uploaded": 0, "downloaded": 0, "merged": 0, "recovered": 0, "baseline_reconciled": 0}
+                self._baseline_reconciled = 0
+                local_files, invalid_local = self._read_local_files(force_validate=deep_audit)
                 head_sha, base_tree_sha, remote_tree = self._get_branch_tree()
                 remote_manifest = self._load_remote_manifest(remote_tree)
                 expected_files = remote_manifest.get("files", {}) if isinstance(remote_manifest.get("files"), dict) else {}
@@ -593,7 +720,7 @@ class GitHubSyncEngine:
 
                 # Re-scan after repairs so the manifest records the exact bytes
                 # now present on disk, including sensor data appended mid-sync.
-                final_local, final_invalid = self._read_local_files()
+                final_local, final_invalid = self._read_local_files(force_validate=deep_audit)
                 if final_invalid:
                     # Do not silently include invalid data in the manifest.
                     for bad_name, reason in final_invalid.items():
@@ -605,6 +732,8 @@ class GitHubSyncEngine:
                     if old_stamp:
                         new_manifest["generated_at"] = old_stamp
                 final_manifest_raw = (json.dumps(new_manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
+
+                counts["baseline_reconciled"] = int(getattr(self, "_baseline_reconciled", 0))
 
                 # Count files that are not currently represented in the remote tree.
                 for name, raw in final_local.items():
@@ -640,13 +769,18 @@ class GitHubSyncEngine:
                 "pending_local": 0,
                 "pending_known": True,
                 "last_commit": head_sha,
+                "last_full_audit_at": (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) if deep_audit else state.get("last_full_audit_at")),
+                "last_full_audit_files": (len(final_local) if deep_audit else state.get("last_full_audit_files", 0)),
+                "last_full_audit_error": None if deep_audit else state.get("last_full_audit_error"),
             })
             # The manifest and all data files are now in the same commit, so the
             # queue is durable even if the process exits immediately afterwards.
             self._save_state(state)
-            return {"ok": True, "committed": committed, **counts, "state": state}
+            return {"ok": True, "committed": committed, **counts, "state": state, "last_full_audit_at": state.get("last_full_audit_at")}
         except (GitHubAuthenticationError, GitHubPermissionError) as exc:
             state["last_error"] = str(exc)
+            if deep_audit:
+                state["last_full_audit_error"] = str(exc)
             state["last_error_kind"] = "authentication" if isinstance(exc, GitHubAuthenticationError) else "permissions"
             state["auth_required"] = True
             state["auth_error_kind"] = state["last_error_kind"]

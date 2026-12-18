@@ -1,3 +1,22 @@
+## 4.4.0 - 2026-12-18
+
+### Runtime reliability
+- Split sensor collection and GitHub reconciliation into independent background workers. A slow or large historical sync can no longer delay five-second sensor polling.
+- Enforce a five-second sensor sample cadence and a five-minute GitHub sync cadence, independent of stale `.env` interval values.
+- Run a local, offline-safe integrity audit of every managed CSV/JSON file and the manifest every 24 hours, independently of GitHub credentials. On a first install without a prior audit marker, the initial full audit is scheduled 24 hours after startup to avoid a heavy startup scan.
+- Keep CSV snapshots and atomic merges synchronized with the sensor writer lock; reconciliation re-reads the latest on-disk file before replacing it, preserving samples appended while a GitHub request is in flight.
+- Move historical manifest-baseline merge messages to DEBUG and emit an aggregated sync result instead of flooding the normal server console with one warning per historic file.
+- Fix sync-state ownership so a second/manual sync request cannot clear the running indicator of an already active sync worker.
+
+### Dashboard and observability
+- Rebuild the dashboard shell with a premium dark glass workspace, persistent sidebar navigation, responsive mobile navigation, global section search, and status-focused cards inspired by the supplied design references.
+- Add a live Server & Logs workspace with runtime metrics, service health, file inventory, audit countdown, sync duration, level/category filtering, pause/resume, and clear-view controls.
+- Add bounded structured server logs through the local `/api/logs` endpoint. Successful sensor readings and poll failures appear in the console as they happen.
+- Refresh dashboard telemetry every five seconds and diagnostics/logs independently. The public GitHub Pages mirror clearly indicates that live server logs are local-only.
+
+### Validation
+- Added regression coverage for concurrent sensor appends during GitHub sync, full-audit validation/persistence, and local auditing without GitHub credentials.
+
 ## 4.3.0 - 2026-12-18
 
 ### Reliability and runtime
