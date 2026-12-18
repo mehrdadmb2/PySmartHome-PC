@@ -14,6 +14,7 @@ import logging
 import math
 import os
 import re
+import random
 import hmac
 import ipaddress
 import shutil
@@ -28,6 +29,9 @@ from typing import Any
 import requests
 from flask import Flask, jsonify, request, send_from_directory
 from werkzeug.utils import secure_filename
+
+from sync_engine import GitHubSyncEngine
+from sync_core import canonicalize_sensor_csv
 
 # In a PyInstaller build, persistent data/config belongs beside the executable,
 # while immutable application assets live in the bundled resource directory.
@@ -189,6 +193,8 @@ BOARDS = {
 IRAN_TZ = dt.timezone(dt.timedelta(hours=3, minutes=30), "Asia/Tehran")
 OUTAGE_FILE = DATA_DIR / "outage_schedule.json"
 STATUS_FILE = DATA_DIR / "status.json"
+SYNC_MANIFEST_FILE = DATA_DIR / "sync_manifest.json"
+SYNC_STATE_FILE = DATA_DIR / ".sync-state.json"
 
 # Outages are 2 hours, on a rolling 09:00..21:00 six-slot cycle.
 SLOTS = (9, 11, 13, 15, 17, 19)
@@ -224,7 +230,9 @@ logger.propagate = False
 
 # ----------------------------- state ----------------------------------------
 state_lock = threading.RLock()
+data_lock = threading.RLock()
 github_lock = threading.Lock()
+sync_lock = threading.Lock()
 worker_started = False
 market_worker_started = False
 market_lock = threading.RLock()
@@ -345,8 +353,10 @@ def load_outage() -> dict[str, dict[str, str]]:
 
 def save_outage(schedule: dict[str, dict[str, str]]) -> None:
     tmp = OUTAGE_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(schedule, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
-    tmp.replace(OUTAGE_FILE)
+    raw = json.dumps(schedule, ensure_ascii=False, indent=2, sort_keys=True)
+    with data_lock:
+        tmp.write_text(raw, encoding="utf-8")
+        tmp.replace(OUTAGE_FILE)
 
 
 def generate_schedule(reference_date: dt.date, reference_start_hour: int, span: int = 21) -> dict[str, dict[str, str]]:
@@ -444,16 +454,19 @@ def csv_path(board: str, date_value: str) -> Path:
 def append_sample(board: str, temperature: float, humidity: float, timestamp: dt.datetime) -> None:
     path = csv_path(board, timestamp.date().isoformat())
     path.parent.mkdir(parents=True, exist_ok=True)
-    new_file = not path.exists()
-    with path.open("a", newline="", encoding="utf-8") as fh:
-        writer = csv.writer(fh)
-        if new_file:
-            writer.writerow(["time", "temperature", "humidity"])
-        writer.writerow([
-            timestamp.strftime("%H:%M:%S"),
-            f"{temperature:.2f}",
-            f"{humidity:.2f}",
-        ])
+    with data_lock:
+        new_file = not path.exists()
+        with path.open("a", newline="", encoding="utf-8") as fh:
+            writer = csv.writer(fh)
+            if new_file:
+                writer.writerow(["time", "temperature", "humidity"])
+            writer.writerow([
+                timestamp.strftime("%H:%M:%S"),
+                f"{temperature:.2f}",
+                f"{humidity:.2f}",
+            ])
+            fh.flush()
+            os.fsync(fh.fileno())
 
 
 def read_samples(board: str, date_value: str) -> list[dict[str, Any]]:
@@ -462,28 +475,32 @@ def read_samples(board: str, date_value: str) -> list[dict[str, Any]]:
         return []
     rows: list[dict[str, Any]] = []
     try:
-        with path.open("r", newline="", encoding="utf-8") as fh:
-            reader = csv.DictReader(fh)
-            for row in reader:
-                try:
-                    temperature = float(row["temperature"])
-                    humidity = float(row["humidity"])
-                    time_value = str(row["time"])
-                    rows.append({
-                        "date": date_value,
-                        "time": time_value,
-                        "temperature": temperature,
-                        "humidity": humidity,
-                    })
-                except (KeyError, TypeError, ValueError):
-                    continue
+        with data_lock:
+            with path.open("r", newline="", encoding="utf-8") as fh:
+                reader = csv.DictReader(fh)
+                for row in reader:
+                    try:
+                        temperature = float(row["temperature"])
+                        humidity = float(row["humidity"])
+                        time_value = str(row["time"])
+                        rows.append({
+                            "date": date_value,
+                            "time": time_value,
+                            "temperature": temperature,
+                            "humidity": humidity,
+                        })
+                    except (KeyError, TypeError, ValueError):
+                        continue
     except OSError as exc:
         logger.warning("Could not read %s: %s", path, exc, extra={"category": "DATA"})
     return rows
 
 # ---------------------------- sensor polling --------------------------------
 session = requests.Session()
-session.headers.update({"User-Agent": "PySmartHome-PC/3.0"})
+# Keep GitHub publishing on its own HTTP session so concurrent market/sensor
+# requests cannot share mutable session state with the reconciliation engine.
+github_session = requests.Session()
+session.headers.update({"User-Agent": "PySmartHome-PC/4.2.0"})
 
 
 def normalize_sensor_payload(payload: Any) -> tuple[float, float]:
@@ -542,47 +559,48 @@ def github_enabled() -> bool:
     return bool(GITHUB_TOKEN)
 
 
-def github_put(path: str, content: str, message: str) -> None:
-    if not github_enabled():
-        raise RuntimeError("PYSMART_GITHUB_TOKEN is not configured")
-    url = f"https://api.github.com/repos/{GITHUB_USER}/{GITHUB_REPO}/contents/{path}"
-    headers = {
-        "Accept": "application/vnd.github+json",
-        "Authorization": f"Bearer {GITHUB_TOKEN}",
-        "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "PySmartHome-PC/3.0",
-    }
-    with github_lock:
-        existing = session.get(url, headers=headers, params={"ref": GITHUB_BRANCH}, timeout=HTTP_TIMEOUT + 4)
-        if existing.status_code not in (200, 404):
-            raise RuntimeError(f"GitHub lookup HTTP {existing.status_code}")
-        payload: dict[str, Any] = {
-            "message": message,
-            "content": base64.b64encode(content.encode("utf-8")).decode("ascii"),
-            "branch": GITHUB_BRANCH,
-        }
-        if existing.status_code == 200:
-            current = existing.json()
-            # The Contents API creates a commit on every PUT. Avoid noisy commits
-            # when the generated snapshot did not change.
-            try:
-                stored = base64.b64decode(current.get("content", "")).decode("utf-8")
-            except (ValueError, UnicodeDecodeError):
-                stored = None
-            if stored == content:
-                return
-            sha = current.get("sha")
-            if sha:
-                payload["sha"] = sha
-        response = session.put(url, headers=headers, json=payload, timeout=HTTP_TIMEOUT + 5)
-        response.raise_for_status()
+def _atomic_write(path: Path, raw: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    with data_lock:
+        with temporary.open("wb") as handle:
+            handle.write(raw)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+
+
+def github_sync_engine() -> GitHubSyncEngine:
+    return GitHubSyncEngine(
+        data_dir=DATA_DIR,
+        owner=GITHUB_USER,
+        repo=GITHUB_REPO,
+        branch=GITHUB_BRANCH,
+        token=GITHUB_TOKEN,
+        timeout=HTTP_TIMEOUT + 5,
+        session=github_session,
+        logger=logger,
+        io_lock=data_lock,
+    )
+
+
+def github_sync_status() -> dict[str, Any]:
+    status = github_sync_engine().status()
+    status.update({
+        "enabled": github_enabled(),
+        "repository": f"{GITHUB_USER}/{GITHUB_REPO}",
+        "branch": GITHUB_BRANCH,
+        "strategy": "two-way-merge + SHA-256 manifest + atomic Git commit",
+        "interval_seconds": PUBLISH_INTERVAL,
+    })
+    return status
 
 
 def build_status_snapshot() -> dict[str, Any]:
     with state_lock:
         now_ts = time.time()
         return {
-            "schema_version": 3,
+            "schema_version": 4,
             "generated_at": iso_now(),
             "timezone": "Asia/Tehran",
             "nodes": {
@@ -609,9 +627,10 @@ def build_status_snapshot() -> dict[str, Any]:
 
 
 def publish_to_github_once() -> bool:
+    """Reconcile every local data file with GitHub in one conflict-safe commit."""
     snapshot = build_status_snapshot()
     try:
-        STATUS_FILE.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8")
+        _atomic_write(STATUS_FILE, json.dumps(snapshot, ensure_ascii=False, indent=2, sort_keys=True).encode("utf-8") + b"\n")
     except OSError as exc:
         logger.error("Could not write local status snapshot: %s", exc, extra={"category": "SYNC"})
 
@@ -620,32 +639,36 @@ def publish_to_github_once() -> bool:
             runtime["last_publish"] = iso_now()
             runtime["last_publish_ok"] = False
             runtime["publish_error"] = "GitHub token is not configured"
-        logger.info("GitHub sync skipped (token not configured)", extra={"category": "SYNC"})
+        logger.info("GitHub sync skipped (token not configured); local telemetry remains available", extra={"category": "SYNC"})
         return False
 
+    if not sync_lock.acquire(blocking=False):
+        logger.info("GitHub reconciliation is already running; next cycle will re-check all data", extra={"category": "SYNC"})
+        return False
     try:
-        current_day = today().isoformat()
-        for board in BOARDS:
-            path = csv_path(board, current_day)
-            if path.exists():
-                github_put(f"data/{path.name}", path.read_text(encoding="utf-8"), f"data: refresh {path.name}")
-        github_put("data/status.json", json.dumps(snapshot, ensure_ascii=False, indent=2), "status: refresh snapshot")
-        with state_lock:
-            schedule_copy = dict(outage_schedule)
-        github_put("data/outage_schedule.json", json.dumps(schedule_copy, ensure_ascii=False, indent=2), "outage: refresh schedule")
+        result = github_sync_engine().sync_once()
+        ok = bool(result.get("ok"))
         with state_lock:
             runtime["last_publish"] = iso_now()
-            runtime["last_publish_ok"] = True
-            runtime["publish_error"] = None
-        logger.info("GitHub snapshot published successfully", extra={"category": "SYNC"})
-        return True
+            runtime["last_publish_ok"] = ok
+            runtime["publish_error"] = result.get("error")
+        if ok:
+            logger.info(
+                "GitHub data reconciliation completed • upload=%s download=%s merge=%s repair=%s",
+                result.get("uploaded", 0), result.get("downloaded", 0),
+                result.get("merged", 0), result.get("recovered", 0),
+                extra={"category": "SYNC"},
+            )
+        return ok
     except Exception as exc:
         with state_lock:
             runtime["last_publish"] = iso_now()
             runtime["last_publish_ok"] = False
             runtime["publish_error"] = str(exc)
-        logger.error("GitHub publish failed • %s", exc, extra={"category": "SYNC"})
+        logger.exception("Unexpected GitHub reconciliation error", extra={"category": "SYNC"})
         return False
+    finally:
+        sync_lock.release()
 
 # ----------------------------- market cache ---------------------------------
 def validate_market_snapshot(payload: Any) -> dict[str, Any]:
@@ -773,7 +796,7 @@ def _market_source_headers(source_url: str) -> dict[str, str]:
         "Accept": "application/vnd.github.raw+json" if is_api else "application/json",
         "Cache-Control": "no-cache",
         "Accept-Encoding": "identity",
-        "User-Agent": "PySmartHome-PC/4.1.2 market-proxy",
+        "User-Agent": "PySmartHome-PC/4.2.0 market-proxy",
         "Connection": "close",
     }
     if is_api and GITHUB_TOKEN:
@@ -910,8 +933,14 @@ def worker_loop() -> None:
         except Exception:
             logger.exception("Unexpected polling worker failure", extra={"category": "POLL"})
         if started >= next_publish:
-            publish_to_github_once()
-            next_publish = started + PUBLISH_INTERVAL
+            ok = publish_to_github_once()
+            if ok or not github_enabled():
+                retry_delay = PUBLISH_INTERVAL
+            else:
+                failures = int(github_sync_status().get("consecutive_failures", 1) or 1)
+                retry_delay = min(900, max(15, 15 * (2 ** min(failures - 1, 6))))
+                logger.warning("GitHub sync retry scheduled in %ss; sensor polling continues", retry_delay, extra={"category": "SYNC"})
+            next_publish = started + retry_delay
         elapsed = time.time() - started
         time.sleep(max(0.5, POLL_INTERVAL - elapsed))
 
@@ -935,8 +964,11 @@ app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES + 1024 * 1024
 ALLOWED_PUBLIC_FILES = {
     "index.html", "app.js", "style.css", "bg.js", "sw.js",
     "manifest.webmanifest", "icon.svg", "analytics-loader.js",
+    "assets/brand/pysmarthome-mark.svg", "assets/brand/sync-shield.svg",
+    "assets/weather/sun-cloud.svg", "assets/weather/moon-cloud.svg",
+    "assets/nodes/esp32-hub.svg", "assets/nodes/esp32-s3.svg",
 }
-ALLOWED_DATA_JSON = {"status.json", "outage_schedule.json"}
+ALLOWED_DATA_JSON = {"status.json", "outage_schedule.json", "sync_manifest.json"}
 
 
 def is_loopback_request() -> bool:
@@ -1059,11 +1091,12 @@ def api_health():
     return jsonify({
         "ok": True,
         "service": "PySmartHome-PC",
-        "version": "4.1.2",
-        "schema_version": 4,
+        "version": "4.2.0",
+        "schema_version": 5,
         "time": iso_now(),
         "timezone": "Asia/Tehran",
         "github_sync_enabled": github_enabled(),
+        "github_sync": github_sync_status(),
         "worker_started": worker_started,
         "market_proxy_ready": market_ready,
         "market_proxy_age_seconds": market_age,
@@ -1090,7 +1123,7 @@ def api_diagnostics():
             market_error = market_snapshot_error
             market_source = market_snapshot_source
         return jsonify({
-            "version": "4.1.2",
+            "version": "4.2.0",
             "generated_at": iso_now(),
             "uptime_seconds": max(0, int(time.time() - runtime["started_at"])),
             "poll_cycles": runtime["poll_cycles"],
@@ -1112,6 +1145,8 @@ def api_diagnostics():
             "publish_interval_seconds": PUBLISH_INTERVAL,
             "node_timeout_seconds": NODE_TIMEOUT,
             "github_sync_enabled": github_enabled(),
+            "github_sync": github_sync_status(),
+            "sync_manifest_present": SYNC_MANIFEST_FILE.is_file(),
             "admin_key_configured": bool(API_ADMIN_KEY),
             "disk": disk_status,
         })
@@ -1145,6 +1180,7 @@ def api_dashboard():
                 "publish_ok": runtime["last_publish_ok"],
                 "publish_error": runtime["publish_error"],
                 "poll_cycles": runtime["poll_cycles"],
+                "sync": github_sync_status(),
             },
             "config": {
                 "temperature_alert_c": TEMP_ALERT_THRESHOLD,
@@ -1216,6 +1252,24 @@ def api_datetime():
     })
 
 
+@app.get("/api/sync/status")
+def api_sync_status():
+    status = github_sync_status()
+    status["local_manifest_present"] = SYNC_MANIFEST_FILE.is_file()
+    status["local_data_files"] = sum(1 for path in DATA_DIR.iterdir() if path.is_file() and (is_sensor_csv_name(path.name) or path.name in ALLOWED_DATA_JSON))
+    return jsonify(status)
+
+
+@app.post("/api/sync/run")
+def api_sync_run():
+    if not mutation_is_authorized():
+        return jsonify({"ok": False, "error": "remote write access is locked; configure PYSMART_HOME_ADMIN_KEY and send X-Admin-Key"}), 403
+    ok = publish_to_github_once()
+    result = github_sync_status()
+    payload = {"ok": ok, "sync": result}
+    return jsonify(payload), (200 if ok else 503)
+
+
 @app.get("/api/files")
 def api_files():
     """List permitted data files. No arbitrary filesystem paths are exposed."""
@@ -1262,21 +1316,28 @@ def api_upload():
     if not is_sensor_csv_name(filename):
         return jsonify({"error": "filename must match esp32_1_YYYY-MM-DD.csv or esp32_s3_YYYY-MM-DD.csv"}), 400
     raw = uploaded.read(MAX_UPLOAD_BYTES + 1)
+    try:
+        raw = canonicalize_sensor_csv(raw)
+    except ValueError as exc:
+        return jsonify({"error": f"CSV could not be normalized: {exc}"}), 400
     valid, reason = validate_sensor_csv(raw)
     if not valid:
         return jsonify({"error": reason}), 400
     destination = DATA_DIR / filename
     overwrite = request.form.get("overwrite", "false").lower() in {"1", "true", "yes", "on"}
-    if destination.exists() and not overwrite:
-        return jsonify({"error": "file already exists; enable overwrite to replace it"}), 409
     temp_name = None
     try:
-        with tempfile.NamedTemporaryFile(mode="wb", prefix=".upload-", suffix=".tmp", dir=DATA_DIR, delete=False) as fh:
-            temp_name = fh.name
-            fh.write(raw)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(temp_name, destination)
+        # Serialize uploads with the sensor writer and sync repairer so a
+        # concurrent poll cannot append to a file while it is being replaced.
+        with data_lock:
+            if destination.exists() and not overwrite:
+                return jsonify({"error": "file already exists; enable overwrite to replace it"}), 409
+            with tempfile.NamedTemporaryFile(mode="wb", prefix=".upload-", suffix=".tmp", dir=DATA_DIR, delete=False) as fh:
+                temp_name = fh.name
+                fh.write(raw)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(temp_name, destination)
     except OSError as exc:
         if temp_name:
             try:
@@ -1284,7 +1345,7 @@ def api_upload():
             except OSError:
                 pass
         return jsonify({"error": f"could not save file: {exc}"}), 500
-    return jsonify({"ok": True, "name": filename, "size_bytes": len(raw)}), 201
+    return jsonify({"ok": True, "name": filename, "size_bytes": len(raw), "sync_queued": True}), 201
 
 
 @app.delete("/api/files/<path:filename>")
@@ -1298,10 +1359,11 @@ def api_delete_file(filename: str):
     if not path.is_file():
         return jsonify({"error": "file not found"}), 404
     try:
-        path.unlink()
+        with data_lock:
+            path.unlink()
     except OSError as exc:
         return jsonify({"error": f"could not delete file: {exc}"}), 500
-    return jsonify({"ok": True, "deleted": safe})
+    return jsonify({"ok": True, "deleted": safe, "local_only": True, "remote_backup_retained": True, "note": "The next reconciliation may restore this file from its GitHub backup."})
 
 
 @app.errorhandler(413)

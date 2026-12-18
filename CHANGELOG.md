@@ -1,3 +1,23 @@
+## 4.2.0 - 2026-12-18
+
+### Added
+- Conflict-safe two-way reconciliation for the complete daily sensor CSV history, `status.json`, and `outage_schedule.json`.
+- Append-only CSV union/duplicate removal, validation, SHA-256 manifest, Git-blob recovery references, and a single atomic Git commit for each reconciliation batch.
+- Automatic retries with bounded exponential backoff; sensor polling continues while GitHub is unavailable. All missed local dates are re-scanned and uploaded after connectivity returns.
+- Daily GitHub Actions integrity job (`reconcile-data.yml`) with manual dispatch. It validates repository files and restores deleted, invalid, or truncated files from verified Git history.
+- Manifest-backed hash/row-count caching avoids repeatedly parsing unchanged historical CSVs; changed files always receive full validation.
+- Local sync diagnostics endpoint, manual reconciliation control, and dashboard state panel.
+- Lightweight weather-sky visual system, responsive glass surfaces, refreshed SVG brand/node/weather assets, and reduced-motion support.
+
+### Reliability rules
+- Healthy local and remote CSV rows are unioned; a remote backup is never deleted by reconciliation.
+- A manifest records byte hashes, Git blob IDs, sizes, and row counts. It lets the system identify silent truncation and recover the last verified revision.
+- GitHub Actions can repair repository history but cannot reach a PC behind a home router/NAT. The local PC service performs the complementary download/upload reconciliation whenever it is online.
+- A file that has never been backed up and is lost from every copy cannot be reconstructed; enable the token and wait for the first successful full sync.
+
+### Validation
+- Added deterministic tests for sync merging, remote-only download, local-only upload, manifest recovery, deleted-file recovery, and valid-but-truncated CSV restoration.
+
 ## 4.1.2 - 2026-11-24
 
 - Fixed market-source URLs: use the exact GitHub Contents API file endpoint first, followed by the raw file, jsDelivr, and ArzPulse source endpoints.

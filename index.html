@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#07111f">
+  <meta name="theme-color" content="#081827">
   <meta name="application-name" content="PySmartHome-PC">
   <meta name="color-scheme" content="dark light">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net https://mehrdadmb2.github.io; connect-src 'self' https://github-page-insights-worker.game-developer-mb.workers.dev; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'self'">
@@ -11,15 +11,15 @@
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="description" content="PySmartHome-PC real-time home IoT monitoring dashboard">
-  <title>PySmartHome • Smart Home Control Center</title>
+  <meta name="description" content="Resilient smart-home monitoring with two-way local and GitHub data recovery.">
+  <title>PySmartHome • Weather-inspired Smart Home</title>
   <link rel="preconnect" href="https://cdn.jsdelivr.net">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <header class="topbar glass-panel">
     <div class="brand-block">
-      <div class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></div>
+      <div class="brand-mark" aria-hidden="true"><img src="assets/brand/pysmarthome-mark.svg" alt=""></div>
       <div>
         <div class="eyebrow">HOME IOT / PYSMARTHOME-PC</div>
         <h1>Smart Home Control Center</h1>
@@ -44,6 +44,7 @@
   <main class="page-shell">
     <section class="hero-grid">
       <div class="hero-card glass-panel">
+        <img class="weather-hero-art" src="assets/weather/sun-cloud.svg" alt="" aria-hidden="true">
         <div class="hero-copy">
           <div class="status-label"><span class="pulse-dot"></span><span id="system-status">SYSTEM INITIALIZING</span></div>
           <h2>Your home, <span>measured.</span><br>Your data, <span>under control.</span></h2>
@@ -69,11 +70,32 @@
       </div>
     </section>
 
+
+    <section class="sync-overview glass-panel" id="sync-overview" aria-labelledby="sync-overview-title">
+      <div class="sync-overview-head">
+        <div class="sync-brand-icon"><img src="assets/brand/sync-shield.svg" alt=""></div>
+        <div class="sync-title-block">
+          <span class="eyebrow">DATA INTEGRITY / TWO-WAY RECONCILIATION</span>
+          <h3 id="sync-overview-title">Local ↔ GitHub data protection</h3>
+          <p>Checks every stored day, merges missing sensor rows and repairs damaged copies without deleting a healthy backup.</p>
+        </div>
+        <span class="sync-state-badge" id="sync-state-badge" data-state="unknown">CHECKING</span>
+      </div>
+      <div class="sync-overview-bottom">
+        <div class="sync-stat"><small>LAST SUCCESS</small><strong id="sync-last-success">--</strong></div>
+        <div class="sync-stat"><small>FILES TRACKED</small><strong id="sync-files-count">--</strong></div>
+        <div class="sync-stat"><small>PENDING / REPAIR</small><strong id="sync-pending-count">--</strong></div>
+        <div class="sync-stat"><small>RETRY STATE</small><strong id="sync-retry-state">--</strong></div>
+        <button class="primary-button sync-now-button" id="sync-now-btn" type="button"><span aria-hidden="true">↻</span> Reconcile now</button>
+      </div>
+      <div class="sync-detail-line" id="sync-detail-line" role="status" aria-live="polite">Waiting for synchronization status…</div>
+    </section>
+
     <section class="section-block">
       <div class="section-heading"><div><span class="eyebrow">ROOM TELEMETRY</span><h3>Live environment</h3></div><span class="section-badge" id="telemetry-refresh">AUTO • 10s</span></div>
       <div class="room-grid">
         <article class="room-card glass-panel" id="room-esp32_1">
-          <div class="room-topline"><div class="room-title"><div class="node-logo purple"><span>⌂</span></div><div><span class="room-kicker">NODE 01</span><h4>Room 1 <em>• Hub</em></h4></div></div><div class="node-state"><span class="status-dot"></span><span class="node-state-text">OFFLINE</span></div></div>
+          <div class="room-topline"><div class="room-title"><div class="node-logo purple"><img src="assets/nodes/esp32-hub.svg" alt=""></div><div><span class="room-kicker">NODE 01</span><h4>Room 1 <em>• Hub</em></h4></div></div><div class="node-state"><span class="status-dot"></span><span class="node-state-text">OFFLINE</span></div></div>
           <div class="room-values">
             <div class="big-reading temperature"><span class="reading-icon">◌</span><div><strong id="temp-esp32_1">--</strong><span>°C</span><small>temperature</small></div></div>
             <div class="big-reading humidity"><span class="reading-icon">≈</span><div><strong id="hum-esp32_1">--</strong><span>%</span><small>humidity</small></div></div>
@@ -88,7 +110,7 @@
         </article>
 
         <article class="room-card glass-panel" id="room-esp32_s3">
-          <div class="room-topline"><div class="room-title"><div class="node-logo cyan"><span>⌁</span></div><div><span class="room-kicker">NODE 02</span><h4>Room 2 <em>• Sensor S3</em></h4></div></div><div class="node-state"><span class="status-dot"></span><span class="node-state-text">OFFLINE</span></div></div>
+          <div class="room-topline"><div class="room-title"><div class="node-logo cyan"><img src="assets/nodes/esp32-s3.svg" alt=""></div><div><span class="room-kicker">NODE 02</span><h4>Room 2 <em>• Sensor S3</em></h4></div></div><div class="node-state"><span class="status-dot"></span><span class="node-state-text">OFFLINE</span></div></div>
           <div class="room-values">
             <div class="big-reading temperature"><span class="reading-icon">◌</span><div><strong id="temp-esp32_s3">--</strong><span>°C</span><small>temperature</small></div></div>
             <div class="big-reading humidity"><span class="reading-icon">≈</span><div><strong id="hum-esp32_s3">--</strong><span>%</span><small>humidity</small></div></div>

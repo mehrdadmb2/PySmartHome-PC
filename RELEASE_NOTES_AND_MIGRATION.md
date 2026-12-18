@@ -1,40 +1,35 @@
 # PySmartHome-PC — Release and Migration Notes
 
-## Version 4.1.2 — GitHub source recovery and LAN proxy correction
+## Version 4.2.0 — Two-way data reconciliation and weather UI
 
-- Corrected market-source URLs against the live repositories. The PC now reads the exact `market/esp32.json` file through the GitHub Contents API first, then exact-file Raw GitHub and jsDelivr fallbacks. The `/tree/main/market` HTML page is never treated as JSON.
-- Added ArzPulse exact-file fallbacks on the PC only; the ESP32 never downloads the large ArzPulse document.
-- Seeded first-run market cache from the bundled compact file and retained persistent last-good cache across source outages and PC restarts.
-- Enabled LAN binding by default for the ESP32 profile, including compatibility with old `.env` files still specifying `127.0.0.1`; loopback-only mode remains available with `PYSMART_HOME_LAN_ACCESS=0`.
-- Added `/api/health` and `/api/diagnostics` source reporting, a Private/LocalSubnet firewall helper, and a PowerShell endpoint/listener diagnostic script.
-- Aligned the PC refresh cadence with the five-minute GitHub Action schedule and ordered the automatic CI → firmware compile → market update chain.
+### Main changes
+- Complete-history local/GitHub sync for all daily sensor CSVs, status data and outage schedules.
+- Append-only CSV union, de-duplication, SHA-256 integrity manifest and Git blob recovery references.
+- Changed data files and the manifest are published in one atomic Git commit; branch races and transient network failures are retried.
+- Daily/manual GitHub Action validates the repository and restores deleted, invalid, or truncated files from Git history, even if the current manifest is missing.
+- Local API status/manual-run controls and a synchronization panel in the dashboard.
+- Weather-inspired sky layers, custom SVG logo/node/weather art, responsive surfaces, mobile refinements and reduced-motion behavior.
 
-### 4.1.2 validation status
+### Upgrade steps
+1. Back up the entire existing project and the local `data/` folder.
+2. Extract this ZIP over a clean project directory. Keep your local `config.txt` and `.env` outside the ZIP; the distribution intentionally does not include credentials. Restore them locally or configure `PYSMART_GITHUB_TOKEN`.
+3. Install dependencies with `setup_windows.bat`, then run `start_server.bat`.
+4. Configure a fine-grained GitHub token restricted to `mehrdadmb2/PySmartHome-PC` with **Contents: Read and write** permission. Never put it in `app.js`, the Pages frontend, or a tracked file.
+5. In GitHub, enable **Settings → Actions → General → Workflow permissions → Read and write permissions** so the scheduled repair Action can commit restored data.
+6. Push the updated files, open **Actions → Daily data integrity and recovery**, and run it manually once. Verify the run succeeds and that `data/sync_manifest.json` is present.
+7. On the local PC, open `http://127.0.0.1:5000/api/sync/status`, then run **Reconcile now** from the dashboard or wait for the background publish interval.
 
-- Python syntax compilation and market unit tests pass in the build environment.
-- Market-proxy helper smoke checks pass, including bundled-cache seeding and GitHub Contents API response decoding.
-- Workflow YAML and final ZIP integrity were checked. Full Flask integration tests, Arduino CLI compilation, and physical board testing still need confirmation from GitHub Actions and the actual hardware.
+### Network and recovery boundary
+GitHub Actions cannot directly reach a private PC behind a home router/NAT. The scheduled job repairs the GitHub copy from repository history; the local service repairs the PC copy from GitHub and publishes every local day that was missed during an outage. A file that was never backed up and is lost from every copy cannot be reconstructed.
+
+### Validation status for this source bundle
+- Python byte-compilation passed for server, sync engine, shared validators, scripts and tests.
+- 32 tests passed when excluding the Flask API integration module; the targeted sync/recovery group passed all 24 tests. The local manifest cache reduced a full 1.96-million-row manifest rebuild from about 20 seconds to about 1.3 seconds in the editing environment.
+- JavaScript syntax checks passed for the dashboard, background, analytics loader and service worker.
+- Full Flask integration tests could not run in this editing environment because Flask is not installed and package-index access is unavailable. The CI workflow installs declared requirements and runs them.
+- Firmware compilation and physical-board testing were not performed here; GitHub Actions contains the Arduino compile checks and real hardware still requires a device test.
 
 ---
-
-The latest prepared source bundle is **4.1.2**. The earlier 4.1.0 and 4.0.0 notes are retained below for historical upgrades.onfirm the public dashboard works at `https://mehrdadmb2.github.io/PySmartHome-PC/`. Visit it once, then inspect `https://mehrdadmb2.github.io/github-page-insights/` for platform ID `pysmarthome-pc-github-pages`. Analytics requires the referenced Page Insights Worker and database to be operational.
-9. Install runtime packages and start `start_server.bat` to validate the local dashboard. Run `python -m pytest -q` in an environment with `requirements-dev.txt` installed. Only after this works, optionally build the desktop folder via `build_desktop.bat`.
-
-## Important behavior boundaries
-
-- GitHub Pages is static: it displays the last public snapshot and cannot access the PC's live APIs or edit local CSV files.
-- Sensor CSV and schedule/status JSON published in a public repository are publicly downloadable. Do not publish sensitive data.
-- The local service defaults to `127.0.0.1`. Set `PYSMART_HOME_HOST=0.0.0.0` only for intentional trusted-LAN use and protect it with the operating-system firewall. Never port-forward this development-oriented service to the public internet.
-- Remote non-loopback write operations require `PYSMART_HOME_ADMIN_KEY`; this key is only for local/LAN administrative requests, not a full user identity system.
-- The bundled desktop target is a Windows one-folder distribution. It has not been built inside this Linux editing environment; build it on Windows using `build_desktop.bat`.
-
-## Validation status for this prepared source bundle
-
-- Python byte-compilation passed.
-- JavaScript syntax checks passed for the dashboard, background, analytics loader, and service worker.
-- All six market snapshot unit tests passed locally. The complete Flask integration suite could not be run in this editing environment because Flask is not installed and the package index was unreachable. The CI workflow installs the declared dependencies and runs the full suite.
-- Arduino compilation and physical-board tests were not run in this editing environment. The firmware-build workflow is included to compile both sketches on GitHub Actions; hardware behavior still requires testing on the actual boards.
-
 
 # PySmartHome-PC 4.1.0 — Market pipeline and firmware recovery
 

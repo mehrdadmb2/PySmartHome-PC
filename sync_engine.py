@@ -1,0 +1,581 @@
+"""Conflict-safe two-way reconciliation between local sensor history and GitHub.
+
+The engine is deliberately conservative: it never deletes a remote data file,
+merges append-only sensor CSV rows, validates both copies before replacement,
+uses a manifest to detect truncation, and publishes all changed paths in one
+Git commit. Network and ref-update failures leave local files untouched except
+for safe repairs from a validated remote copy.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import logging
+import os
+import random
+import threading
+import time
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+import requests
+
+from sync_core import (
+    build_manifest,
+    canonicalize_sensor_csv,
+    git_blob_sha,
+    is_sensor_csv_name,
+    merge_json_data,
+    merge_sensor_csv,
+    parse_sensor_csv,
+    validate_json_data,
+    validate_managed_file,
+)
+
+MANIFEST_NAME = "sync_manifest.json"
+STATE_NAME = ".sync-state.json"
+JSON_DATA_NAMES = {"status.json", "outage_schedule.json"}
+
+
+class GitHubSyncError(RuntimeError):
+    pass
+
+
+class GitHubRefConflict(GitHubSyncError):
+    pass
+
+
+class GitHubSyncEngine:
+    def __init__(
+        self,
+        data_dir: Path,
+        owner: str,
+        repo: str,
+        branch: str,
+        token: str,
+        timeout: int = 8,
+        session: requests.Session | None = None,
+        logger: logging.Logger | None = None,
+        io_lock: threading.RLock | threading.Lock | None = None,
+        max_ref_attempts: int = 3,
+    ) -> None:
+        self.data_dir = Path(data_dir)
+        self.owner = owner
+        self.repo = repo
+        self.branch = branch
+        self.token = token
+        self.timeout = max(3, int(timeout))
+        self.session = session or requests.Session()
+        self.logger = logger or logging.getLogger("pysmarthome.sync")
+        self.io_lock = io_lock or threading.RLock()
+        self.max_ref_attempts = max(1, min(5, int(max_ref_attempts)))
+        self.api_base = f"https://api.github.com/repos/{owner}/{repo}"
+        self.state_path = self.data_dir / STATE_NAME
+
+    @staticmethod
+    def _managed_name(name: str) -> bool:
+        return is_sensor_csv_name(name) or name in JSON_DATA_NAMES
+
+    def _headers(self) -> dict[str, str]:
+        return {
+            "Accept": "application/vnd.github+json",
+            "Authorization": f"Bearer {self.token}",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "PySmartHome-PC/4.2",
+        }
+
+    def _request(
+        self,
+        method: str,
+        endpoint: str,
+        payload: dict[str, Any] | None = None,
+        accepted: tuple[int, ...] = (200, 201),
+    ) -> requests.Response:
+        url = f"{self.api_base}/{endpoint.lstrip('/')}"
+        last_error: Exception | None = None
+        for attempt in range(1, 4):
+            try:
+                response = self.session.request(
+                    method,
+                    url,
+                    headers=self._headers(),
+                    json=payload,
+                    timeout=(min(5, self.timeout), self.timeout),
+                )
+                if response.status_code in accepted:
+                    return response
+                if response.status_code in (408, 425, 429) or response.status_code >= 500:
+                    retry_after = response.headers.get("Retry-After")
+                    try:
+                        delay = min(8.0, max(0.5, float(retry_after))) if retry_after else min(6.0, 1.5 * attempt)
+                    except ValueError:
+                        delay = min(6.0, 1.5 * attempt)
+                    last_error = GitHubSyncError(f"GitHub HTTP {response.status_code} for {method} {endpoint}")
+                    if attempt < 3:
+                        time.sleep(delay + random.uniform(0, 0.25))
+                        continue
+                if response.status_code in (409, 422) and method.upper() == "PATCH" and "/git/refs/" in endpoint:
+                    raise GitHubRefConflict("GitHub branch changed during sync; retrying against latest head")
+                # A 403 caused by rate limiting is not the same as a permissions failure.
+                if response.status_code == 403 and response.headers.get("X-RateLimit-Remaining") == "0":
+                    reset = response.headers.get("X-RateLimit-Reset")
+                    try:
+                        wait_seconds = max(0, int(reset) - int(time.time())) if reset else 60
+                    except ValueError:
+                        wait_seconds = 60
+                    raise GitHubSyncError(f"GitHub API rate limit reached; retry after approximately {wait_seconds}s")
+                try:
+                    detail = response.json().get("message", "")
+                except Exception:
+                    detail = ""
+                raise GitHubSyncError(f"GitHub HTTP {response.status_code} for {method} {endpoint}{': ' + str(detail) if detail else ''}")
+            except GitHubRefConflict:
+                raise
+            except (requests.Timeout, requests.ConnectionError) as exc:
+                last_error = exc
+                if attempt < 3:
+                    time.sleep(min(6.0, 1.25 * (2 ** (attempt - 1))) + random.uniform(0, 0.25))
+                    continue
+            except requests.RequestException as exc:
+                last_error = exc
+                break
+        raise GitHubSyncError(f"GitHub request failed ({method} {endpoint}): {last_error or 'unknown network error'}")
+
+    def _get_branch_tree(self) -> tuple[str, str, dict[str, dict[str, Any]]]:
+        encoded_branch = quote(self.branch, safe="")
+        ref = self._request("GET", f"git/ref/heads/{encoded_branch}").json()
+        head_sha = ref.get("object", {}).get("sha")
+        if not head_sha:
+            raise GitHubSyncError("GitHub did not return the configured branch head")
+        commit = self._request("GET", f"git/commits/{head_sha}").json()
+        tree_sha = commit.get("tree", {}).get("sha")
+        if not tree_sha:
+            raise GitHubSyncError("GitHub did not return the current commit tree")
+        tree = self._request("GET", f"git/trees/{tree_sha}?recursive=1").json()
+        if tree.get("truncated"):
+            raise GitHubSyncError("GitHub returned a truncated repository tree; refusing an incomplete sync")
+        entries: dict[str, dict[str, Any]] = {}
+        for item in tree.get("tree", []):
+            path = item.get("path", "")
+            if not isinstance(path, str) or not path.startswith("data/") or item.get("type") != "blob":
+                continue
+            name = path[5:]
+            if name == MANIFEST_NAME or self._managed_name(name):
+                entries[name] = item
+        return head_sha, tree_sha, entries
+
+    def _get_blob(self, sha: str) -> bytes:
+        payload = self._request("GET", f"git/blobs/{sha}").json()
+        encoded = payload.get("content")
+        if payload.get("encoding") != "base64" or not isinstance(encoded, str):
+            raise GitHubSyncError(f"GitHub blob {sha[:12]} did not return base64 content")
+        try:
+            return base64.b64decode("".join(encoded.split()), validate=True)
+        except (ValueError, base64.binascii.Error) as exc:
+            raise GitHubSyncError(f"GitHub blob {sha[:12]} contains invalid base64 data") from exc
+
+    def _load_local_manifest(self) -> dict[str, Any]:
+        try:
+            manifest = json.loads((self.data_dir / MANIFEST_NAME).read_text(encoding="utf-8"))
+            if manifest.get("schema_version") == 1 and isinstance(manifest.get("files"), dict):
+                return manifest
+        except (OSError, json.JSONDecodeError, TypeError, AttributeError):
+            pass
+        return {}
+
+    def _read_local_files(self) -> tuple[dict[str, bytes], dict[str, str]]:
+        files: dict[str, bytes] = {}
+        invalid: dict[str, str] = {}
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        with self.io_lock:
+            try:
+                paths = list(self.data_dir.iterdir())
+            except OSError as exc:
+                raise GitHubSyncError(f"Cannot scan local data directory: {exc}") from exc
+
+            # A local manifest is a validation cache. SHA-256 is cheap compared
+            # with parsing millions of historical CSV rows; exact matches to a
+            # previously validated file can be trusted without reparsing it.
+            cached_manifest = self._load_local_manifest()
+            cached_entries = cached_manifest.get("files", {})
+
+            for path in paths:
+                if not path.is_file() or not self._managed_name(path.name):
+                    continue
+                try:
+                    raw = path.read_bytes()
+                    cached = cached_entries.get(path.name)
+                    cached_hash = cached.get("sha256") if isinstance(cached, dict) else None
+                    cached_size = cached.get("size_bytes") if isinstance(cached, dict) else None
+                    digest = hashlib.sha256(raw).hexdigest()
+                    is_trusted_unchanged = (
+                        isinstance(cached_hash, str)
+                        and digest == cached_hash
+                        and (cached_size is None or cached_size == len(raw))
+                        and b"\x00" not in raw
+                    )
+                    if not is_trusted_unchanged:
+                        validate_managed_file(path.name, raw)
+                    files[path.name] = raw
+                except (OSError, ValueError) as exc:
+                    invalid[path.name] = str(exc)
+        return files, invalid
+
+    def _write_local_file(self, name: str, raw: bytes) -> bool:
+        if not self._managed_name(name):
+            raise GitHubSyncError(f"Refusing to write unsupported data path: {name}")
+        destination = self.data_dir / name
+        temporary = self.data_dir / f".{name}.{os.getpid()}.sync.tmp"
+        with self.io_lock:
+            # A sensor poll may have appended a row while the network request was
+            # running. Merge that newest on-disk copy before replacing anything.
+            if destination.is_file():
+                try:
+                    current = destination.read_bytes()
+                    validate_managed_file(name, current)
+                    if name.endswith(".csv"):
+                        raw, _ = merge_sensor_csv(current, raw)
+                    else:
+                        raw = merge_json_data(name, current, raw)
+                except (OSError, ValueError):
+                    pass
+            if destination.is_file():
+                try:
+                    if destination.read_bytes() == raw:
+                        return False
+                except OSError:
+                    pass
+            try:
+                with temporary.open("wb") as handle:
+                    handle.write(raw)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(temporary, destination)
+            finally:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        return True
+
+    def _write_manifest_local(self, raw: bytes) -> None:
+        temporary = self.data_dir / f".{MANIFEST_NAME}.{os.getpid()}.tmp"
+        with self.io_lock:
+            with temporary.open("wb") as handle:
+                handle.write(raw)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, self.data_dir / MANIFEST_NAME)
+
+    def _load_remote_manifest(self, tree: dict[str, dict[str, Any]]) -> dict[str, Any]:
+        item = tree.get(MANIFEST_NAME)
+        if not item or not item.get("sha"):
+            return {}
+        try:
+            payload = json.loads(self._get_blob(item["sha"]).decode("utf-8-sig"))
+            if not isinstance(payload, dict) or payload.get("schema_version") != 1 or not isinstance(payload.get("files"), dict):
+                raise ValueError("unsupported manifest schema")
+            return payload
+        except (GitHubSyncError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+            self.logger.warning("Remote sync manifest is unreadable; full content validation will be used: %s", exc)
+            return {}
+
+    def _expected_backup(self, expected: dict[str, Any] | None) -> bytes | None:
+        sha = expected.get("git_blob_sha") if isinstance(expected, dict) else None
+        if not isinstance(sha, str) or len(sha) != 40:
+            return None
+        try:
+            return self._get_blob(sha)
+        except GitHubSyncError:
+            return None
+
+    def _remote_data_for(
+        self,
+        name: str,
+        local_raw: bytes | None,
+        remote_item: dict[str, Any] | None,
+        expected: dict[str, Any] | None,
+    ) -> bytes | None:
+        if remote_item and remote_item.get("sha"):
+            remote_sha = str(remote_item["sha"])
+            local_sha = git_blob_sha(local_raw) if local_raw is not None else None
+            expected_git_sha = expected.get("git_blob_sha") if isinstance(expected, dict) else None
+            expected_sha256 = expected.get("sha256") if isinstance(expected, dict) else None
+            local_matches_manifest = bool(local_raw is not None and expected_sha256 and hashlib.sha256(local_raw).hexdigest() == expected_sha256)
+            remote_matches_manifest = bool(expected_git_sha and remote_sha == expected_git_sha)
+
+            if local_raw is not None and local_sha == remote_sha:
+                current = local_raw
+            elif local_matches_manifest and remote_matches_manifest:
+                return local_raw
+            else:
+                current = self._get_blob(remote_sha)
+
+            try:
+                validate_managed_file(name, current)
+                # Any remote deviation from the last verified manifest revision
+                # is unioned with that immutable baseline. Checking only row
+                # counts misses same-length truncation/replacement damage.
+                if expected_git_sha and not remote_matches_manifest:
+                    backup = self._expected_backup(expected)
+                    if backup is not None:
+                        validate_managed_file(name, backup)
+                        if name.endswith(".csv"):
+                            current, _ = merge_sensor_csv(current, backup)
+                        else:
+                            current = merge_json_data(name, current, backup)
+                        self.logger.warning("Merged %s with its last verified manifest revision", name)
+                return current
+            except ValueError:
+                backup = self._expected_backup(expected)
+                if backup is not None:
+                    try:
+                        validate_managed_file(name, backup)
+                        self.logger.warning("Remote %s failed validation; recovered its last verified revision", name)
+                        return backup
+                    except ValueError:
+                        pass
+                self.logger.error("Remote %s is invalid and has no verified backup", name)
+                return None
+
+        # A file referenced by the last valid manifest may have been deleted
+        # from the current tree. Git still retains its blob while it is reachable
+        # from repository history, so recover it by its recorded object SHA.
+        backup = self._expected_backup(expected)
+        if backup is not None:
+            try:
+                validate_managed_file(name, backup)
+                self.logger.warning("Remote %s is missing; recovered it from the manifest backup", name)
+                return backup
+            except ValueError:
+                return None
+        return None
+
+    @staticmethod
+    def _merge(name: str, local_raw: bytes | None, remote_raw: bytes | None) -> bytes | None:
+        if local_raw is not None and remote_raw is not None:
+            if hashlib.sha256(local_raw).digest() == hashlib.sha256(remote_raw).digest():
+                return local_raw
+            if name.endswith(".csv"):
+                merged, _ = merge_sensor_csv(local_raw, remote_raw)
+                return merged
+            return merge_json_data(name, local_raw, remote_raw)
+        if local_raw is not None:
+            return local_raw
+        return remote_raw
+
+    def _commit_changes(
+        self,
+        head_sha: str,
+        base_tree_sha: str,
+        remote_tree: dict[str, dict[str, Any]],
+        files: dict[str, bytes],
+        manifest_raw: bytes,
+    ) -> str | None:
+        desired = dict(files)
+        desired[MANIFEST_NAME] = manifest_raw
+        changed: list[dict[str, str]] = []
+        for name, raw in sorted(desired.items()):
+            path = f"data/{name}"
+            desired_sha = git_blob_sha(raw)
+            current_item = remote_tree.get(name)
+            if current_item and current_item.get("sha") == desired_sha:
+                continue
+            blob = self._request("POST", "git/blobs", {
+                "content": base64.b64encode(raw).decode("ascii"),
+                "encoding": "base64",
+            }).json()
+            blob_sha = blob.get("sha")
+            if not blob_sha:
+                raise GitHubSyncError(f"GitHub did not return a blob SHA for {name}")
+            changed.append({"path": path, "mode": "100644", "type": "blob", "sha": blob_sha})
+
+        if not changed:
+            return None
+
+        tree = self._request("POST", "git/trees", {
+            "base_tree": base_tree_sha,
+            "tree": changed,
+        }).json()
+        tree_sha = tree.get("sha")
+        if not tree_sha:
+            raise GitHubSyncError("GitHub did not return the new tree SHA")
+        commit = self._request("POST", "git/commits", {
+            "message": "data: reconcile local and GitHub sensor history",
+            "tree": tree_sha,
+            "parents": [head_sha],
+        }).json()
+        commit_sha = commit.get("sha")
+        if not commit_sha:
+            raise GitHubSyncError("GitHub did not return the new commit SHA")
+        self._request("PATCH", f"git/refs/heads/{quote(self.branch, safe='')}", {
+            "sha": commit_sha,
+            "force": False,
+        })
+        return commit_sha
+
+    def _load_state(self) -> dict[str, Any]:
+        defaults: dict[str, Any] = {
+            "last_attempt_at": None,
+            "last_success_at": None,
+            "last_error": None,
+            "consecutive_failures": 0,
+            "uploaded": 0,
+            "downloaded": 0,
+            "merged": 0,
+            "recovered": 0,
+            "remote_files": 0,
+            "local_files": 0,
+            "pending_local": None,
+            "pending_known": False,
+            "last_commit": None,
+        }
+        try:
+            value = json.loads(self.state_path.read_text(encoding="utf-8"))
+            if isinstance(value, dict):
+                defaults.update(value)
+        except (OSError, json.JSONDecodeError, TypeError):
+            pass
+        return defaults
+
+    def _save_state(self, value: dict[str, Any]) -> None:
+        try:
+            self.data_dir.mkdir(parents=True, exist_ok=True)
+            temporary = self.state_path.with_suffix(".tmp")
+            temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(temporary, self.state_path)
+        except OSError as exc:
+            self.logger.warning("Could not persist sync status: %s", exc)
+
+    def status(self) -> dict[str, Any]:
+        return self._load_state()
+
+    def sync_once(self) -> dict[str, Any]:
+        state = self._load_state()
+        state["last_attempt_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        state["last_error"] = None
+        counts = {"uploaded": 0, "downloaded": 0, "merged": 0, "recovered": 0}
+        try:
+            if not self.token:
+                raise GitHubSyncError("GitHub token is not configured")
+            self.data_dir.mkdir(parents=True, exist_ok=True)
+
+            committed = False
+            final_local: dict[str, bytes] = {}
+            final_manifest_raw = b""
+            for round_number in range(1, self.max_ref_attempts + 1):
+                counts = {"uploaded": 0, "downloaded": 0, "merged": 0, "recovered": 0}
+                local_files, invalid_local = self._read_local_files()
+                head_sha, base_tree_sha, remote_tree = self._get_branch_tree()
+                remote_manifest = self._load_remote_manifest(remote_tree)
+                expected_files = remote_manifest.get("files", {}) if isinstance(remote_manifest.get("files"), dict) else {}
+
+                candidates = set(local_files) | set(remote_tree) | set(expected_files)
+                merged_files: dict[str, bytes] = {}
+                for name in sorted(candidates):
+                    if not self._managed_name(name):
+                        continue
+                    local_raw = local_files.get(name)
+                    if local_raw is None and name in invalid_local:
+                        self.logger.warning("Local %s failed validation: %s", name, invalid_local[name])
+                    remote_raw = self._remote_data_for(name, local_raw, remote_tree.get(name), expected_files.get(name))
+                    if remote_raw is not None:
+                        try:
+                            validate_managed_file(name, remote_raw)
+                        except ValueError:
+                            remote_raw = None
+
+                    chosen = self._merge(name, local_raw, remote_raw)
+                    if chosen is None:
+                        continue
+                    validate_managed_file(name, chosen)
+                    if name.endswith(".csv") and b"\x00" in chosen:
+                        # Only sort/re-serialize files that actually contain the
+                        # corruption marker; normal daily syncs avoid a full
+                        # rewrite/sort of every historical CSV.
+                        chosen = canonicalize_sensor_csv(chosen)
+                    merged_files[name] = chosen
+                    if local_raw is None:
+                        counts["downloaded"] += 1
+                    elif remote_raw is not None and hashlib.sha256(local_raw).digest() != hashlib.sha256(remote_raw).digest():
+                        if name.endswith(".csv"):
+                            counts["merged"] += 1
+                        else:
+                            counts["merged"] += 1
+                    elif name in invalid_local and remote_raw is not None:
+                        counts["recovered"] += 1
+
+                # Repair local files atomically. _write_local_file re-reads under
+                # the data lock and includes any sensor sample appended meanwhile.
+                for name, raw in merged_files.items():
+                    before = local_files.get(name)
+                    wrote = self._write_local_file(name, raw)
+                    if wrote and before is None:
+                        counts["recovered"] += 1
+
+                # Re-scan after repairs so the manifest records the exact bytes
+                # now present on disk, including sensor data appended mid-sync.
+                final_local, final_invalid = self._read_local_files()
+                if final_invalid:
+                    # Do not silently include invalid data in the manifest.
+                    for bad_name, reason in final_invalid.items():
+                        self.logger.warning("Skipping invalid local %s from manifest: %s", bad_name, reason)
+                new_manifest = build_manifest(final_local, cached_manifest=self._load_local_manifest())
+                old_entries = expected_files if isinstance(expected_files, dict) else {}
+                if old_entries and old_entries == new_manifest.get("files", {}):
+                    old_stamp = remote_manifest.get("generated_at")
+                    if old_stamp:
+                        new_manifest["generated_at"] = old_stamp
+                final_manifest_raw = (json.dumps(new_manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
+
+                # Count files that are not currently represented in the remote tree.
+                for name, raw in final_local.items():
+                    item = remote_tree.get(name)
+                    if not item or item.get("sha") != git_blob_sha(raw):
+                        counts["uploaded"] += 1
+
+                self._write_manifest_local(final_manifest_raw)
+                try:
+                    new_commit_sha = self._commit_changes(head_sha, base_tree_sha, remote_tree, final_local, final_manifest_raw)
+                    committed = bool(new_commit_sha)
+                    if new_commit_sha:
+                        head_sha = new_commit_sha
+                    break
+                except GitHubRefConflict:
+                    if round_number >= self.max_ref_attempts:
+                        raise
+                    self.logger.warning("GitHub branch changed; rebuilding complete sync plan (attempt %s/%s)", round_number + 1, self.max_ref_attempts)
+                    continue
+
+            state.update({
+                "last_success_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "last_error": None,
+                "consecutive_failures": 0,
+                **counts,
+                "remote_files": len(remote_tree),
+                "local_files": len(final_local),
+                "pending_local": 0,
+                "pending_known": True,
+                "last_commit": head_sha,
+            })
+            # The manifest and all data files are now in the same commit, so the
+            # queue is durable even if the process exits immediately afterwards.
+            self._save_state(state)
+            return {"ok": True, "committed": committed, **counts, "state": state}
+        except Exception as exc:
+            state["last_error"] = str(exc)
+            state["consecutive_failures"] = int(state.get("consecutive_failures", 0)) + 1
+            try:
+                pending_local, _ = self._read_local_files()
+                state["local_files"] = len(pending_local)
+                # During an outage we cannot know which files already match GitHub.
+                # Show an explicit unknown state rather than a misleading queue size.
+                state["pending_local"] = None
+                state["pending_known"] = False
+            except Exception:
+                pass
+            self._save_state(state)
+            self.logger.error("Two-way GitHub sync failed: %s", exc)
+            return {"ok": False, "error": str(exc), "state": state, **counts}

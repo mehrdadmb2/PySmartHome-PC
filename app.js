@@ -21,6 +21,8 @@
     requestSeq: 0,
     prevValues: {},
     files: [],
+    sync: null,
+    syncBusy: false,
   };
 
   const THEMES = ['midnight','cyberpunk','ocean','aurora','forest','sunset','candy','retro','matrix','light'];
@@ -615,6 +617,98 @@
     }
   }
 
+  function renderSyncStatus(payload) {
+    const badge = $('sync-state-badge');
+    const button = $('sync-now-btn');
+    if (!badge) return;
+
+    if (state.mode !== 'local') {
+      badge.textContent = 'PUBLIC MIRROR';
+      badge.dataset.state = 'public';
+      setText('sync-last-success', '--');
+      setText('sync-files-count', '--');
+      setText('sync-pending-count', '--');
+      setText('sync-retry-state', 'Read only');
+      setText('sync-detail-line', 'GitHub Pages is a read-only mirror. Start the local PC server to run repairs, download missing files, and publish queued sensor history.');
+      if (button) button.hidden = true;
+      return;
+    }
+
+    const data = payload || state.sync || {};
+    state.sync = data;
+    const enabled = Boolean(data.enabled);
+    const failures = Number(data.consecutive_failures) || 0;
+    const pending = Number(data.pending_local) || 0;
+    const pendingKnown = data.pending_known === true;
+    const hasError = Boolean(data.last_error);
+    const stateName = !enabled ? 'local' : hasError ? 'retrying' : pending > 0 ? 'pending' : 'protected';
+    const labels = { local: 'LOCAL ONLY', retrying: 'RETRYING', pending: 'PENDING', protected: 'PROTECTED' };
+    badge.textContent = labels[stateName];
+    badge.dataset.state = stateName;
+
+    const lastSuccess = data.last_success_at ? new Date(data.last_success_at) : null;
+    setText('sync-last-success', lastSuccess && !Number.isNaN(lastSuccess.getTime()) ? formatRelative(lastSuccess.toISOString()) : 'Not yet');
+    setText('sync-files-count', formatNumber(data.local_files ?? data.remote_files ?? 0));
+    setText('sync-pending-count', enabled ? (pendingKnown ? formatNumber(pending) : 'Unverified') : '—');
+    setText('sync-retry-state', !enabled ? 'Token needed' : hasError ? `${formatNumber(failures)} failure(s)` : 'Automatic');
+
+    let detail = '';
+    if (!enabled) {
+      detail = 'GitHub sync is disabled because no valid token is configured. Local sensor collection continues normally; configure PYSMART_GITHUB_TOKEN or config.txt to enable recovery and cloud backup.';
+    } else if (hasError) {
+      detail = `Last sync error: ${data.last_error}. Local files are retained and automatic retry is active; the exact pending count is unverified until GitHub responds. Sensor polling is not blocked.`;
+    } else if (data.last_success_at) {
+      detail = `Two-way reconciliation is active • ${formatNumber(data.uploaded || 0)} uploaded • ${formatNumber(data.downloaded || 0)} downloaded • ${formatNumber(data.merged || 0)} merged • ${formatNumber(data.recovered || 0)} repaired in the last successful run.`;
+    } else {
+      detail = 'Waiting for the first complete reconciliation. Every local history file will be compared with the repository.';
+    }
+    setText('sync-detail-line', detail);
+    if (button) {
+      button.hidden = false;
+      button.disabled = !enabled || state.syncBusy;
+      button.innerHTML = state.syncBusy ? '<span aria-hidden="true">◌</span> Reconciling…' : '<span aria-hidden="true">↻</span> Reconcile now';
+    }
+  }
+
+  async function refreshSyncStatus() {
+    if (state.mode !== 'local') {
+      renderSyncStatus(null);
+      return;
+    }
+    try {
+      const response = await fetchWithTimeout('/api/sync/status', {}, 5500);
+      const payload = await safeJson(response);
+      renderSyncStatus(payload);
+    } catch (error) {
+      setText('sync-detail-line', `Sync status is temporarily unreachable (${error.message}). The server will retry automatically.`);
+      const badge = $('sync-state-badge');
+      if (badge) { badge.textContent = 'STATUS OFFLINE'; badge.dataset.state = 'retrying'; }
+    }
+  }
+
+  async function runSyncNow() {
+    if (state.mode !== 'local' || state.syncBusy) return;
+    state.syncBusy = true;
+    renderSyncStatus(state.sync);
+    setText('sync-detail-line', 'Scanning local history and GitHub backups. Files are merged and committed as one atomic batch…');
+    try {
+      const response = await fetchWithTimeout('/api/sync/run', {
+        method: 'POST', headers: adminHeaders(),
+      }, 90000);
+      const payload = await response.json();
+      if (!response.ok || !payload.ok) throw new Error(payload.sync?.last_error || payload.error || 'Synchronization failed');
+      renderSyncStatus(payload.sync);
+      showToast('Local and GitHub data reconciliation completed.', 'ok');
+      await refreshFiles();
+    } catch (error) {
+      showToast(`Sync will retry automatically: ${error.message}`, 'error');
+      setText('sync-detail-line', `Manual reconciliation did not finish: ${error.message}. Your local files remain in place and the automatic retry queue is active.`);
+    } finally {
+      state.syncBusy = false;
+      await refreshSyncStatus();
+    }
+  }
+
   function renderFiles() {
     const list = $('file-list');
     if (!list) return;
@@ -658,12 +752,12 @@
       window.location.assign(`/api/download?name=${encodeURIComponent(filename)}`);
       return;
     }
-    if (action !== 'delete' || !window.confirm(`Permanently delete ${filename}? This cannot be undone.`)) return;
+    if (action !== 'delete' || !window.confirm(`Remove the local copy of ${filename}? If a GitHub backup exists, the next reconciliation will restore it. This action does not erase the cloud backup.`)) return;
     try {
       const response = await fetchWithTimeout(`/api/files/${encodeURIComponent(filename)}`, { method: 'DELETE', headers: adminHeaders() }, 7000);
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
-      showToast(`Deleted ${filename}.`, 'ok');
+      showToast(`Removed local copy of ${filename}; GitHub backup is retained.`, 'ok');
       await refreshFiles();
     } catch (error) {
       showToast(`Delete failed: ${error.message}`, 'error');
@@ -711,6 +805,7 @@
     $('outage-date')?.addEventListener('change',updateEndPreview); $('outage-start')?.addEventListener('change',updateEndPreview);
     $('close-data-modal')?.addEventListener('click',()=> $('data-modal').close());
     $('refresh-files-btn')?.addEventListener('click', refreshFiles);
+    $('sync-now-btn')?.addEventListener('click', runSyncNow);
     $('upload-file-btn')?.addEventListener('click', uploadDataFile);
     $('admin-key')?.addEventListener('change', event => {
       const key = event.target.value.trim();
@@ -734,11 +829,12 @@
     toggleClass('file-manager', 'hidden', state.mode !== 'local');
     if ($('admin-key')) $('admin-key').value = sessionStorage.getItem('psh-admin-key') || '';
     registerServiceWorker();
-    await Promise.all([refreshDashboard(),refreshOutage(),renderChart()]);
+    await Promise.all([refreshDashboard(),refreshOutage(),renderChart(),refreshSyncStatus()]);
     if (state.mode === 'local') await refreshFiles();
     setInterval(refreshDashboard,CONFIG.refreshMs);
     setInterval(refreshOutage,60000);
     setInterval(renderChart,30000);
+    setInterval(refreshSyncStatus,30000);
   }
 
   boot();

@@ -82,6 +82,14 @@ The project intentionally separates sensor firmware from the dashboard and serve
 - Validates readings before storage (finite numeric values and sensible temperature/humidity ranges).
 - Uses request timeouts; failed nodes do not stop polling the other node.
 
+### Resilient local ↔ GitHub data recovery
+
+- Reconciles the **entire local history**, including missed days after multi-day network outages; it does not depend on today’s file or a one-file-per-day upload trigger.
+- Merges valid sensor rows from both sides, de-duplicates identical measurements, preserves distinct readings even when timestamps match, and validates all supported JSON data.
+- Uses a SHA-256 manifest with Git blob recovery references to detect missing files and silent truncation/replacement. A daily GitHub Action repairs the repository from its own Git history; the local PC service repairs and republishes when connectivity returns.
+- Sends all changed files and the manifest in one Git commit, retries transient failures and branch races, and never blocks sensor polling while GitHub is unavailable.
+- Caches validated file hashes and row counts; unchanged history is not parsed again on every cycle. The manifest is regenerated only when contents change.
+
 ### Dashboard and analysis
 
 - Live sensor cards, status indicators, latency, sample count, and last-seen labels.
@@ -108,7 +116,7 @@ The project intentionally separates sensor firmware from the dashboard and serve
 - Lists sensor CSV and published status/schedule JSON files.
 - Downloads supported files.
 - Imports validated sensor CSV files and prevents accidental overwrite unless explicitly enabled.
-- Deletes sensor CSV files only; system JSON files cannot be removed through the delete action.
+- Removes a sensor CSV from the local working copy only; a retained GitHub backup can restore it on the next reconciliation. System JSON files cannot be removed through this action.
 - Restricts filenames to supported patterns, enforces a 5 MiB upload limit, validates row values, and writes uploaded files atomically.
 - The static GitHub Pages dashboard does not expose file management because a static site cannot write to the repository or the PC.
 
@@ -215,7 +223,7 @@ The Python service refreshes the compact snapshot every 300 seconds by default, 
 
 The ESP32 makes a plain HTTP request to the PC over the trusted home LAN. That request runs in a low-priority FreeRTOS task pinned to the network core—not inside `loop()`. The task uses a fixed 384-byte ArduinoJson document, rejects unexpectedly large responses, applies short connection/read timeouts, and retries with backoff (30 seconds up to five minutes). It does not establish TLS, perform currency conversion, or parse the full ArzPulse JSON. The last good values remain in memory during temporary failures. The board compares the snapshot's `updated_at` marker before refreshing its freshness timer, so repeatedly receiving an unchanged old cache does not make stale prices look fresh.
 
-**PC LAN setup is required for prices:** version 4.1.2 enables LAN binding automatically for the ESP32 hardware profile, including migration from an older `.env` that still says `PYSMART_HOME_HOST=127.0.0.1`. Run `tools/enable_lan_firewall.ps1` as Administrator to allow TCP/5000 only from `LocalSubnet` on the Windows Private profile. Change `192.168.1.100` in both sketches to the actual PC LAN IP. Do not expose or port-forward port 5000 to the public internet. Set `PYSMART_HOME_LAN_ACCESS=0` to restore loopback-only mode.
+**PC LAN setup is required for prices:** version 4.2.0 retains the LAN binding introduced in 4.1.2 for the ESP32 hardware profile, including migration from an older `.env` that still says `PYSMART_HOME_HOST=127.0.0.1`. Run `tools/enable_lan_firewall.ps1` as Administrator to allow TCP/5000 only from `LocalSubnet` on the Windows Private profile. Change `192.168.1.100` in both sketches to the actual PC LAN IP. Do not expose or port-forward port 5000 to the public internet. Set `PYSMART_HOME_LAN_ACCESS=0` to restore loopback-only mode.
 
 ### OLED and board recovery behaviour
 
@@ -287,7 +295,7 @@ The current firmware does not require NTPClient. Install the Adafruit and Arduin
 
 ### Run on the local network
 
-Version 4.1.2 binds to `0.0.0.0` by default for the ESP32 hardware profile. The supplied firewall script permits TCP port 5000 only from `LocalSubnet` while Windows is on the Private profile. Run it from an elevated PowerShell window:
+Version 4.2.0 retains the `0.0.0.0` default introduced in 4.1.2 for the ESP32 hardware profile. The supplied firewall script permits TCP port 5000 only from `LocalSubnet` while Windows is on the Private profile. Run it from an elevated PowerShell window:
 
 ```powershell
 New-NetFirewallRule -DisplayName "PySmartHome-PC LAN" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 5000 -Profile Private
@@ -475,9 +483,11 @@ The static dashboard is in the repository root and can be hosted with GitHub Pag
 4. Confirm the deployment succeeds in the Pages settings or Actions tab.
 5. The public dashboard URL is `https://mehrdadmb2.github.io/PySmartHome-PC/`.
 
-The Python server optionally publishes changed daily CSV files, `data/status.json`, and `data/outage_schedule.json` through the GitHub Contents API. Syncing requires a token with write permission to this repository. Without a configured token, the server still runs locally but the online snapshot does not receive fresh updates.
+The local Python service performs a full-history, two-way reconciliation of every supported daily CSV plus `data/status.json` and `data/outage_schedule.json`. It scans all dates (not only today’s file), merges valid CSV rows, validates JSON, checks SHA-256 hashes against `data/sync_manifest.json`, restores missing local files from GitHub, and publishes missed local files after connectivity returns. A single Git Data API commit contains the entire repair batch and its manifest. The local worker retries network failures with bounded exponential backoff; sensor polling and local CSV writes continue independently.
 
-**All committed `data/*.csv`, `status.json`, and the outage schedule are public in a public repository.** Do not store personal, safety-critical, or other confidential data in these files. Anyone can download a public CSV directly without opening the dashboard.
+The **Daily data integrity and recovery** GitHub Action runs every 24 hours at 00:17 UTC and can also be started manually. It checks every managed file in the repository and restores deleted, invalid, or truncated files from verified Git objects / repository history. Enable **Settings → Actions → General → Workflow permissions → Read and write permissions** so the Action can commit repairs. The Action can only reach GitHub, not a PC behind a home router/NAT; the local server performs the complementary PC-side repair and upload. See [SETUP_FA.md](SETUP_FA.md) for deployment details and the limits of recovery.
+
+**All committed `data/*.csv`, `status.json`, `outage_schedule.json`, and the integrity manifest are public in a public repository.** Do not store personal, safety-critical, or other confidential data in these files. Anyone can download a public CSV directly without opening the dashboard.
 
 ### GitHub Page Insights integration
 
@@ -515,7 +525,7 @@ time,temperature,humidity
 12:00:10,26.45,41.90
 ```
 
-The service appends a row after each successful poll. This means the data directory can grow indefinitely. Back it up regularly and remove old CSV files only when you are certain they are no longer needed. The file manager deliberately limits delete actions to matching sensor CSV files.
+The service appends a row after each successful poll. This means the data directory can grow indefinitely. Back it up regularly and remove old CSV files only when you are certain they are no longer needed. The file manager deliberately limits local removal actions to matching sensor CSV files. When GitHub sync is enabled, a backed-up CSV is intentionally restored on the next reconciliation; use a separate, explicit retention/purge procedure if permanent deletion is required.
 
 `status.json` is a lightweight published snapshot with a schema version, generation time, node online/readings metadata, server heartbeat/publish status, and the configured temperature threshold. It does not contain the write token.
 
@@ -582,7 +592,7 @@ The server validates all board IDs, dates, allowed time slots, CSV values, filen
 - ESP32 node endpoints are unauthenticated by design. Keep them on a trusted LAN/VLAN and do not expose them directly to the internet.
 - Public Pages includes the contents of the committed data folder. Treat all files placed there as public.
 - The analytics loader activates only on the project GitHub Pages URL and leaves advanced telemetry disabled. If you redistribute or adapt this project, review your disclosure/consent obligations and the upstream analytics privacy documentation for your use case.
-- Consider backups before deleting measurement files. CSV deletion is irreversible through this UI.
+- The file manager removes only the local CSV copy. A healthy GitHub backup is intentionally retained and may be downloaded again during reconciliation.
 
 ## Testing and development
 
@@ -593,14 +603,14 @@ py -3 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements-dev.txt
 python -m pytest -q
-python -m compileall -q server.py desktop_app.py tests
+python -m compileall -q server.py sync_core.py sync_engine.py desktop_app.py scripts tests
 node --check app.js
 node --check bg.js
 node --check analytics-loader.js
 node --check sw.js
 ```
 
-The test suite covers sensor-payload validation, outage-cycle rules, API input validation, CSV upload/download/delete restrictions, overwrite protections, and remote write authorization. It does not require real ESP32 hardware or a live GitHub token.
+The test suite covers sensor-payload validation, outage-cycle rules, API input validation, CSV upload/download/delete restrictions, overwrite protections, remote write authorization, two-way merge/recovery, and Git-history repair for deleted or truncated files. Sync unit tests use a deterministic fake GitHub API; they do not require a live GitHub token or ESP32 hardware.
 
 For hardware/network debugging:
 
@@ -637,7 +647,10 @@ The S3 ticker shows the last known prices when available. Before the first succe
 | Both nodes appear offline | Wrong IP/subnet, Wi-Fi credentials, disconnected node, or PC firewall | Open each node `/api/status` from the PC and inspect Serial Monitor |
 | Node endpoint responds with 503 | DHT22 has not produced a valid reading yet | Wiring, power, pull-up, GPIO, and sensor readiness |
 | The dashboard cannot use live data | Server is not running, wrong port, or opened as `file://` | Start the server and use `http://127.0.0.1:5000` |
-| GitHub sync is disabled | No token configured | Add `PYSMART_GITHUB_TOKEN` or local `config.txt` and restart |
+| GitHub sync is disabled | No token configured | Add `PYSMART_GITHUB_TOKEN` or a private local `config.txt` and restart |
+| GitHub sync is retrying | Network outage, expired/under-scoped token, rate limit, or concurrent branch update | Check `/api/sync/status`, server `SYNC` logs, token `Contents: Read and write` permission, and retry after connectivity returns |
+| Local and remote CSVs differ | One side has newer rows or a previous sync was interrupted | Use **Reconcile now** or let the background worker retry; CSV rows are merged and republished as a batch |
+| A remote data file was deleted/truncated | Accidental edit or failed external write | Run **Daily data integrity and recovery** manually from Actions, then run local reconciliation; recovery requires a previously committed valid revision |
 | GitHub sync returns 401/403 | Token missing Contents permission, expired, or SSO/org restriction | Create a narrowly scoped token and verify repository/branch access |
 | Public data is stale but local is current | Publishing is disabled/failed or Pages data has not been committed | Check `publish_error`, server logs, repository `data/` files, and Actions/Pages status |
 | Charts do not render | CDN blocked/offline or Chart.js failed to load | Reconnect or open dev tools; table and CSV export remain available |
@@ -654,13 +667,16 @@ PySmartHome-PC/
 ├── .github/workflows/
 │   ├── ci.yml                     # Python tests and syntax validation
 │   ├── firmware-build.yml         # Arduino CLI compile checks for both boards
-│   └── update-market-snapshot.yml # Five-minute compact market feed updater
+│   ├── update-market-snapshot.yml # Five-minute compact market feed updater
+│   └── reconcile-data.yml         # Daily repository integrity/recovery action
 ├── Board-Code/
 │   ├── esp32_hub/esp32_hub.ino    # ESP32 Hub: 128x64 OLED + DHT22
 │   └── esp32_s3/esp32_s3.ino      # ESP32-S3: 128x32 OLED + DHT22
-├── scripts/update_market_snapshot.py # ArzPulse normalization and category output
+├── scripts/                       # Market updater and repository-side data repair
+├── sync_core.py                   # Shared CSV/JSON validation and manifest rules
+├── sync_engine.py                 # Local ↔ GitHub conflict-safe reconciliation
 ├── market/                        # Small generated market JSON snapshots
-├── data/                          # CSV history + status/schedule JSON
+├── data/                          # CSV history, status/schedule JSON, SHA-256 manifest
 ├── tests/
 │   ├── test_server.py             # Local API and application tests
 │   └── test_market_snapshot.py    # Market conversion and validation tests
