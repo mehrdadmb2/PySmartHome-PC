@@ -22,7 +22,7 @@
 1. `Project CI and firmware verification`: ابتدا تست‌های Python و بررسی JavaScript را اجرا می‌کند.
 2. فقط پس از موفقیت مرحله اول، هر دو Firmware را کامپایل می‌کند.
 3. پس از موفقیت کامل CI روی شاخه main، رویداد `workflow_run`، Market Snapshot را اجرا می‌کند.
-4. Market Snapshot علاوه بر این، طبق زمان‌بندی هر پنج دقیقه اجرا می‌شود و از اجرای هم‌زمان جلوگیری می‌کند.
+4. Market Snapshot علاوه بر این، طبق زمان‌بندی هر پانزده دقیقه اجرا می‌شود و از اجرای هم‌زمان جلوگیری می‌کند.
 
 اگر CI یا کامپایل Firmware شکست بخورد، اجرای زنجیره‌ای Market پس از آن اجرا نمی‌شود؛ اجرای زمان‌بندی مستقل بازار همچنان طبق برنامه فعال است.
 
@@ -38,7 +38,7 @@ PYSMART_MARKET_SOURCE_URL=https://api.github.com/repos/mehrdadmb2/PySmartHome-PC
 PYSMART_MARKET_REFRESH_SECONDS=300
 PYSMART_MARKET_HTTP_TIMEOUT=5
 PYSMART_MARKET_CONNECT_TIMEOUT=2
-PYSMART_MARKET_MAX_AGE_SECONDS=900
+PYSMART_MARKET_MAX_AGE_SECONDS=1200
 ```
 
 در Firmware هر دو برد، مقدار `MARKET_SNAPSHOT_URL` باید IP واقعی کامپیوتر را داشته باشد؛ نمونه:

@@ -1,3 +1,25 @@
+## 4.6.0 - 2026-12-18
+
+### GitHub sync scope and safety
+- Replace the five-minute all-history reconciliation with a strict active-day publication path: only today's sensor CSVs, the public status snapshot, and the manifest metadata needed to preserve historical entries are processed.
+- Historical CSV contents are not downloaded, merged, rewritten locally, or uploaded during normal five-minute sync. Full history validation and repair remain isolated to the 24-hour audit worker.
+- Refuse a fast publication when a missing or invalid remote manifest would force a partial/unsafe history manifest. The fast path never silently erases historical manifest entries.
+- Make logs explicit about metadata-only repository inventory and the active-day versus full-history scope; fix the success-log format so scope is reported correctly.
+- Keep the sync worker non-overlapping with a five-minute start-to-start cadence; a slow transaction cannot spawn a concurrent cycle.
+
+### Market source integrity
+- Compute market freshness from the provider observation timestamp (`source_timestamp`), not the PC download/generation timestamp (`updated_at`).
+- Skip stale compact mirrors and continue to configured fallback providers; report stale cache/source ages separately in health and diagnostics endpoints.
+- Display true provider-source age on the local dashboard, and distinguish it from the age of the locally fetched cache.
+- Increase the default maximum accepted market-source age to 20 minutes, matching the GitHub updater's validation window.
+
+### Other reliability
+- Reject accidental non-current-day CSV targets from the five-minute publishing API.
+- Retain the existing 10-second sensor cadence and 24-hour history audit cadence.
+
+### Validation
+- Add coverage proving active-day publishing does not download historic blobs, stale compact mirrors are skipped, and fresh fetch timestamps cannot disguise old market observations.
+
 ## 4.5.1 - 2026-12-18
 
 ### Sensor and GitHub reliability

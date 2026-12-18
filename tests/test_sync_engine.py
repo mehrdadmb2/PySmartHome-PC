@@ -32,6 +32,7 @@ class FakeGitHub:
     def __init__(self, files=None):
         self.files = dict(files or {})
         self.blobs = {}
+        self.blob_get_calls = []
         self.trees = {}
         self.commits = {}
         self.head = "commit-1"
@@ -60,6 +61,7 @@ class FakeGitHub:
             return FakeResponse(200, {"truncated": False, "tree": self.trees[sha]})
         if method == "GET" and endpoint.startswith("git/blobs/"):
             sha = endpoint.rsplit("/", 1)[-1]
+            self.blob_get_calls.append(sha)
             if sha not in self.blobs:
                 return FakeResponse(404, {"message": "Not Found"})
             raw = self.blobs[sha]
@@ -376,6 +378,146 @@ def test_sync_verifies_required_current_day_files_are_in_remote_commit(tmp_path)
     assert name in result["published_paths"]
     published = fake.current_files()[name]
     assert parse_sensor_csv(published) == parse_sensor_csv(raw)
+
+
+
+
+def test_five_minute_sync_touches_only_active_day_files_and_status(tmp_path):
+    import datetime as dt
+    from sync_core import build_manifest
+
+    active_day = "2026-12-18"
+    today_one = f"esp32_1_{active_day}.csv"
+    today_two = f"esp32_s3_{active_day}.csv"
+    history_name = "esp32_1_2026-12-17.csv"
+    outage_name = "outage_schedule.json"
+    old_today_one = b"time,temperature,humidity\n12:00:00,23.0,40.0\n"
+    new_today_one = old_today_one + b"12:00:10,23.1,40.1\n"
+    old_today_two = b"time,temperature,humidity\n12:00:00,27.0,30.0\n"
+    history_remote = b"time,temperature,humidity\n10:00:00,20.0,35.0\n"
+    history_local = b"time,temperature,humidity\n10:00:00,20.0,35.0\n10:00:10,20.1,35.1\n"
+    outage_remote = b'{"2026-12-18":{"start":"13:00","end":"15:00"}}\n'
+    status_remote = {
+        "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+        "nodes": {},
+        "server": {"publish_attempt_at": dt.datetime.now(dt.timezone.utc).isoformat()},
+    }
+    status_local = {
+        "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+        "nodes": {"active": True},
+        "server": {"publish_attempt_at": dt.datetime.now(dt.timezone.utc).isoformat()},
+    }
+    status_remote_raw = (jsonlib.dumps(status_remote) + "\n").encode()
+    status_local_raw = (jsonlib.dumps(status_local) + "\n").encode()
+    remote_data = {
+        today_one: old_today_one,
+        today_two: old_today_two,
+        history_name: history_remote,
+        outage_name: outage_remote,
+        "status.json": status_remote_raw,
+    }
+    remote_data["sync_manifest.json"] = (
+        jsonlib.dumps(build_manifest(remote_data), ensure_ascii=False, sort_keys=True) + "\n"
+    ).encode()
+    engine, fake = make_engine(tmp_path, remote_data)
+
+    (tmp_path / today_one).write_bytes(new_today_one)
+    (tmp_path / today_two).write_bytes(old_today_two)
+    (tmp_path / history_name).write_bytes(history_local)
+    (tmp_path / outage_name).write_bytes(outage_remote)
+    (tmp_path / "status.json").write_bytes(status_local_raw)
+
+    result = engine.sync_once(
+        required_files=[today_one, today_two],
+        daily_only=True,
+        active_day=active_day,
+    )
+
+    assert result["ok"] is True
+    assert result["sync_scope"] == "active_day"
+    published = set(result["published_paths"])
+    assert published <= {today_one, today_two, "status.json", "sync_manifest.json"}
+    assert history_name not in published
+    assert outage_name not in published
+    remote_after = fake.current_files()
+    assert remote_after[history_name] == history_remote
+    assert remote_after[outage_name] == outage_remote
+    assert parse_sensor_csv((tmp_path / history_name).read_bytes()) == parse_sensor_csv(history_local)
+    assert parse_sensor_csv(remote_after[today_one]) == parse_sensor_csv(new_today_one)
+
+    # The old history blob must not even be fetched by a fast publication.
+    history_sha = git_blob_sha(history_remote)
+    assert history_sha not in fake.blob_get_calls
+    manifest = jsonlib.loads(remote_after["sync_manifest.json"])
+    assert history_name in manifest["files"]
+    assert manifest["files"][history_name]["git_blob_sha"] == history_sha
+
+
+def test_daily_sync_refuses_to_replace_unreadable_remote_history_manifest(tmp_path):
+    active_day = "2026-12-18"
+    today_name = f"esp32_1_{active_day}.csv"
+    historic_name = "esp32_s3_2026-08-02.csv"
+    today_raw = b"time,temperature,humidity\n12:00:00,24,40\n"
+    historic_raw = b"time,temperature,humidity\n12:00:00,25,41\n"
+    engine, fake = make_engine(tmp_path, {
+        today_name: today_raw,
+        historic_name: historic_raw,
+        "sync_manifest.json": b"{not valid json",
+    })
+    (tmp_path / today_name).write_bytes(today_raw + b"12:00:10,24.1,40.1\n")
+
+    result = engine.sync_once(
+        required_files=[today_name],
+        daily_only=True,
+        active_day=active_day,
+    )
+
+    assert result["ok"] is False
+    assert "history manifest is unreadable" in result["error"]
+    assert fake.current_files()[historic_name] == historic_raw
+    assert fake.current_files()[today_name] == today_raw
+    assert git_blob_sha(historic_raw) not in fake.blob_get_calls
+
+
+def test_daily_sync_refuses_manifest_bootstrap_that_would_drop_untracked_history(tmp_path):
+    active_day = "2026-12-18"
+    today_name = f"esp32_1_{active_day}.csv"
+    historic_name = "esp32_s3_2026-08-02.csv"
+    today_raw = b"time,temperature,humidity\n12:00:00,24,40\n"
+    historic_raw = b"time,temperature,humidity\n12:00:00,25,41\n"
+    engine, fake = make_engine(tmp_path, {today_name: today_raw, historic_name: historic_raw})
+    (tmp_path / today_name).write_bytes(today_raw + b"12:00:10,24.1,40.1\n")
+
+    result = engine.sync_once(
+        required_files=[today_name],
+        daily_only=True,
+        active_day=active_day,
+    )
+
+    assert result["ok"] is False
+    assert "no verified manifest covering them" in result["error"]
+    assert fake.current_files()[historic_name] == historic_raw
+    assert fake.current_files()[today_name] == today_raw
+
+
+def test_daily_sync_never_downloads_old_manifest_backups(tmp_path):
+    from sync_core import build_manifest
+
+    active_day = "2026-12-18"
+    current_name = f"esp32_1_{active_day}.csv"
+    old_name = "esp32_s3_2026-08-02.csv"
+    current_raw = b"time,temperature,humidity\n12:00:00,24,40\n"
+    old_raw = b"time,temperature,humidity\n12:00:00,25,41\n"
+    remote = {current_name: current_raw, old_name: old_raw}
+    remote["sync_manifest.json"] = (jsonlib.dumps(build_manifest(remote)) + "\n").encode()
+    engine, fake = make_engine(tmp_path, remote)
+    (tmp_path / current_name).write_bytes(current_raw + b"12:00:10,24.1,40.1\n")
+
+    result = engine.sync_once(required_files=[current_name], daily_only=True, active_day=active_day)
+
+    assert result["ok"] is True
+    assert git_blob_sha(old_raw) not in fake.blob_get_calls
+    assert fake.current_files()[old_name] == old_raw
 
 
 def test_sync_fails_clearly_when_required_current_day_file_is_not_present_locally(tmp_path):

@@ -28,6 +28,8 @@ def test_builds_compact_toman_snapshot_and_categories():
     assert board["gold18k_toman"] == 12_345_679
     assert board["usd_stale"] is False
     assert board["gold_stale"] is False
+    assert board["source_timestamp"] == "2026-11-24T11:59:00Z"
+    assert board["updated_at"] == "2026-11-24T12:00:00Z"
     assert currency["category"] == "currency"
     assert gold["category"] == "precious_metals"
     assert len(outputs["market/esp32.json"]) <= 512

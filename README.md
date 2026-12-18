@@ -33,7 +33,7 @@
 - A process-level `PYSMART_GITHUB_TOKEN` takes precedence over `.env`. On PowerShell, check whether one is set with `Test-Path Env:PYSMART_GITHUB_TOKEN`; remove the current-shell override with `Remove-Item Env:PYSMART_GITHUB_TOKEN` if appropriate.
 - `403`: for a fine-grained token, select `mehrdadmb2/PySmartHome-PC` and grant `Contents: Read and write`.
 - Run `python tools/check_github_access.py` for a read-only token and repository check. It never prints the token and does not change repository contents.
-- After an authentication failure, cloud sync pauses until the credential is changed and the server restarted. Local sensor polling and disk writes continue; the next successful sync reconciles all retained historical files.
+- After an authentication failure, cloud sync pauses until the credential is changed and the server restarted. Local sensor polling and disk writes continue; the five-minute path resumes with the active-day files, and the next scheduled 24-hour audit reconciles retained historical files.
 
 
 ---
@@ -76,17 +76,19 @@ The project intentionally separates sensor firmware from the dashboard and serve
 - **Static-site compatible:** the public dashboard reads committed files and does not need a GitHub token in browser code.
 - **Extendable:** the JSON sensor endpoint is intentionally simple and the API/data formats are documented.
 
-## Latest runtime update (4.5.1)
+## Latest runtime update (4.6.0)
 
 - Sensor collection runs every **10 seconds**. The server log records successful sensor reads and poll errors.
-- GitHub reconciliation runs every **5 minutes**, publishes the current Iran-day CSV files with a required-file verification step, and records the exact files included in each successful transaction. A failed or unverified transaction never advances the successful-sync clock.
+- The **5-minute** GitHub publication reads/merges only the two current Iran-day sensor CSVs (one per active board), the current status snapshot, and the manifest metadata needed to preserve history. Historical CSV blobs are not downloaded, merged, rewritten, or uploaded during this fast path. Full historical validation and repair run only in the separate **24-hour** audit worker.
+- The active-day publisher fails closed if the remote history manifest is missing/corrupt and historic files cannot be safely represented; it never replaces the historical manifest with a partial one. The commit log reports `active_day` versus `full_history` scope.
+- A fast publish has a five-minute start-to-start target and does not overlap another operation. If a cycle takes longer, the next run starts only after the current cycle releases its lock.
 - GitHub Pages checks the age of the **last confirmed publish marker** and the newest sensor sample independently. Missing timestamps, stale samples, and future/clock-skewed timestamps are shown as unverified, delayed, or stale instead of being presented as fresh. Data fetches use unique query keys to avoid serving an old cached CSV/JSON copy.
 - A future-dated `status.json` is rejected by the reconciliation layer, so an old timestamp cannot win the status-file merge over a current snapshot.
 - The local 24-hour integrity auditor remains independent of GitHub. Sensor writes, GitHub sync, market data refresh, and integrity audit are separate workers.
-- ESP32 `/api/market` requests are logged individually, including stale-cache and unavailable-cache responses. The server-log console groups sensor, market, sync, and audit events and supports filtering and CSV export.
+- ESP32 `/api/market` requests are logged individually, including stale-cache and unavailable-cache responses. Market freshness is calculated from the provider's `source_timestamp`, not the PC fetch/JSON generation time; `/api/health` and `/api/diagnostics` expose source age separately from local cache age. Compact stale mirrors are skipped in favor of later live fallback providers.
 - When applying an update to an existing installation, retain its `data/`, `.env`, and `config.txt` files. The release overlay deliberately excludes personal credentials and live data.
 
-See [the Persian 4.5.1 upgrade guide](UPDATE_4.5.1_FA.md) for safe upgrade steps.
+See [the Persian 4.6.0 upgrade guide](UPDATE_4.6.0_FA.md) for safe upgrade steps.
 
 ## Capabilities
 
@@ -106,7 +108,7 @@ See [the Persian 4.5.1 upgrade guide](UPDATE_4.5.1_FA.md) for safe upgrade steps
 
 ### Resilient local ↔ GitHub data recovery
 
-- Reconciles the **entire local history**, including missed days after multi-day network outages; it does not depend on today’s file or a one-file-per-day upload trigger.
+- Reconciles the **entire local history** in the separate 24-hour full audit, including missed days after multi-day network outages. Normal five-minute publication is deliberately scoped to the current Iran day only.
 - Merges valid sensor rows from both sides, de-duplicates identical measurements, preserves distinct readings even when timestamps match, and validates all supported JSON data.
 - Uses a SHA-256 manifest with Git blob recovery references to detect missing files and silent truncation/replacement. A daily GitHub Action repairs the repository from its own Git history; the local PC service repairs and republishes when connectivity returns.
 - Sends all changed files and the manifest in one Git commit, retries transient failures and branch races, and never blocks sensor polling while GitHub is unavailable.
