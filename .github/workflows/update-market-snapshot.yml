@@ -5,9 +5,10 @@ on:
   repository_dispatch:
     types: [arzpulse_prices_updated]
 
-  # Safety-net refresh when a repository_dispatch event is missed.
+  # Independent safety-net. ArzPulse dispatch is the primary trigger; this
+  # schedule guarantees recovery if the cross-repository event is missed.
   schedule:
-    - cron: '*/15 * * * *'
+    - cron: '*/5 * * * *'
 
   # Manual recovery / forced refresh.
   workflow_dispatch:
@@ -78,6 +79,8 @@ jobs:
           assert 0 < int(board["gold18k_toman"]) < 10**12, "Invalid 18K gold value"
           assert Path("market/esp32.json").stat().st_size <= 512, "ESP32 payload exceeds 512 bytes"
           assert int(status.get("source_age_seconds", 10**9)) <= 1200, "ArzPulse source is older than 20 minutes"
+          assert board.get("source_timestamp") == status.get("source_timestamp"), "ESP32 source timestamp mismatch"
+          assert board.get("usd_stale") is False and board.get("gold_stale") is False, "Refusing to publish stale market values"
           print("PASS ESP32 payload <= 512 bytes")
           print(f"PASS ArzPulse timestamp: {status['source_timestamp']}")
           PY
