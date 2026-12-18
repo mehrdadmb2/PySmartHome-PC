@@ -76,15 +76,17 @@ The project intentionally separates sensor firmware from the dashboard and serve
 - **Static-site compatible:** the public dashboard reads committed files and does not need a GitHub token in browser code.
 - **Extendable:** the JSON sensor endpoint is intentionally simple and the API/data formats are documented.
 
-## Latest runtime update (4.4.0)
+## Latest runtime update (4.5.1)
 
-- Sensor readings are collected and appended to the current Iran-time daily CSV every **5 seconds**. The live server log records each successful reading and poll error.
-- Local/GitHub data reconciliation runs every **5 minutes** in a worker independent of sensor collection. A long first-time historical recovery no longer stalls fresh sensor samples.
-- A local integrity worker validates every managed CSV/JSON file and the manifest every **24 hours**, independently of GitHub credentials or network access. On first launch without an earlier audit record, the first scan is scheduled 24 hours after startup; the five-minute cloud sync runs independently.
-- The local dashboard includes a responsive operations workspace and a live, filterable server log console (`/api/logs`).
+- Sensor collection runs every **10 seconds**. The server log records successful sensor reads and poll errors.
+- GitHub reconciliation runs every **5 minutes**, publishes the current Iran-day CSV files with a required-file verification step, and records the exact files included in each successful transaction. A failed or unverified transaction never advances the successful-sync clock.
+- GitHub Pages checks the age of the **last confirmed publish marker** and the newest sensor sample independently. Missing timestamps, stale samples, and future/clock-skewed timestamps are shown as unverified, delayed, or stale instead of being presented as fresh. Data fetches use unique query keys to avoid serving an old cached CSV/JSON copy.
+- A future-dated `status.json` is rejected by the reconciliation layer, so an old timestamp cannot win the status-file merge over a current snapshot.
+- The local 24-hour integrity auditor remains independent of GitHub. Sensor writes, GitHub sync, market data refresh, and integrity audit are separate workers.
+- ESP32 `/api/market` requests are logged individually, including stale-cache and unavailable-cache responses. The server-log console groups sensor, market, sync, and audit events and supports filtering and CSV export.
 - When applying an update to an existing installation, retain its `data/`, `.env`, and `config.txt` files. The release overlay deliberately excludes personal credentials and live data.
 
-See [the Persian 4.4.0 upgrade guide](UPDATE_4.4.0_FA.md) for safe upgrade steps.
+See [the Persian 4.5.1 upgrade guide](UPDATE_4.5.1_FA.md) for safe upgrade steps.
 
 ## Capabilities
 

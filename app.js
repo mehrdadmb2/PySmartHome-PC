@@ -6,6 +6,8 @@
     tempAlertDefault: 35,
     refreshMs: 5000,
     chartMaxPoints: 2500,
+    publicSnapshotFreshSeconds: 8 * 60,
+    publicSnapshotStaleSeconds: 15 * 60,
   };
 
   const state = {
@@ -30,6 +32,7 @@
     logClearedAt: 0,
     logFetchBusy: false,
     operationsBusy: false,
+    publicFreshness: null,
   };
 
   const THEMES = ['midnight','cyberpunk','ocean','aurora','forest','sunset','candy','retro','matrix','light'];
@@ -128,7 +131,9 @@
     return 'public';
   }
 
-  function dataURL(path) { return `data/${path}`; }
+  // GitHub Pages and intermediary CDNs may keep JSON/CSV files cached. A unique
+  // query key guarantees that every polling cycle asks for the current repository copy.
+  function dataURL(path) { return `data/${path}?_psh=${Date.now()}`; }
 
   async function loadDashboard() {
     if (state.mode === 'local') return safeJson(await fetchWithTimeout('/api/dashboard'));
@@ -211,6 +216,13 @@
     } catch (error) {
       showToast(`Dashboard refresh failed: ${error.message}`, 'error');
       setText('system-note', 'Telemetry is temporarily unavailable. The dashboard will keep retrying automatically.');
+      if (state.mode === 'public') {
+        state.dashboard ||= { nodes: {}, server: {} };
+        const freshness = getPublicSnapshotFreshness(state.dashboard);
+        renderPublicFreshness(state.dashboard, freshness);
+        setText('server-overall-state', freshness.state === 'clock-skew' ? 'SNAPSHOT CLOCK ERROR' : 'PUBLIC DATA UNVERIFIED');
+        setText('server-overall-detail', `${freshness.message} The latest GitHub Pages refresh failed (${error.message}).`);
+      }
     }
   }
 
@@ -250,33 +262,137 @@
     const d = state.dashboard;
     const nodes = d?.nodes || {};
     const server = d?.server || {};
-    const onlineCount = Object.values(nodes).filter(n => n?.online).length;
-    const allGood = onlineCount === Object.keys(nodes).length && Object.keys(nodes).length > 0;
-    setText('system-status', allGood ? 'ALL SYSTEMS STABLE' : onlineCount ? `${onlineCount}/2 NODES ONLINE` : 'TELEMETRY DEGRADED');
-    setText('connection-text', state.mode === 'local' ? 'LOCAL API' : 'PUBLIC SNAPSHOT');
-    $('connection-pill')?.querySelector('.pulse-dot')?.style && ($('connection-pill').querySelector('.pulse-dot').style.background = allGood ? 'var(--green)' : 'var(--amber)');
+    const publicFreshness = state.mode === 'public' ? getPublicSnapshotFreshness(d) : null;
+    if (publicFreshness) state.publicFreshness = publicFreshness;
 
-    setText('hero-uptime', formatDuration(server.uptime_seconds));
+    const displayNodes = {};
+    for (const [board, sourceNode] of Object.entries(nodes)) {
+      const node = { ...sourceNode };
+      if (state.mode === 'public') {
+        const sampleTime = Date.parse(node.last_seen || '');
+        const sampleAge = Number.isFinite(sampleTime) ? (Date.now() - sampleTime) / 1000 : Infinity;
+        node.public_stale = !Number.isFinite(sampleAge) || sampleAge < -60 || sampleAge > CONFIG.publicSnapshotStaleSeconds;
+        node.online = Boolean(node.online) && !node.public_stale;
+      }
+      displayNodes[board] = node;
+    }
+
+    const onlineCount = Object.values(displayNodes).filter(n => n?.online).length;
+    const allGood = onlineCount === Object.keys(displayNodes).length && Object.keys(displayNodes).length > 0;
+    const publicStale = publicFreshness && publicFreshness.state !== 'fresh';
+    setText('system-status', state.mode === 'public' && publicStale
+      ? (publicFreshness.state === 'clock-skew' ? 'SNAPSHOT CLOCK ERROR' : 'PUBLIC DATA DELAYED')
+      : allGood ? 'ALL SYSTEMS STABLE' : onlineCount ? `${onlineCount}/2 NODES ONLINE` : 'TELEMETRY DEGRADED');
+    setText('connection-text', state.mode === 'local' ? 'LOCAL API' : `PUBLIC SNAPSHOT · ${publicFreshness?.label || 'CHECKING'}`);
+    $('connection-pill')?.querySelector('.pulse-dot')?.style && ($('connection-pill').querySelector('.pulse-dot').style.background = state.mode === 'public' && publicStale ? 'var(--amber)' : allGood ? 'var(--green)' : 'var(--amber)');
+
+    setText('hero-uptime', state.mode === 'public' ? 'STATIC' : formatDuration(server.uptime_seconds));
     setText('hero-poll', server.last_poll ? formatRelative(server.last_poll) : '--');
-    setText('hero-sync', server.last_publish ? formatRelative(server.last_publish) : '--');
-    setText('hero-samples', formatNumber(Object.values(nodes).reduce((a, n) => a + (Number(n?.samples) || 0), 0)));
-    setText('health-worker', state.mode === 'local' ? (d.config ? 'Running' : 'Unknown') : 'Snapshot');
-    setText('health-github', d?.server?.publish_ok === true ? 'Synced' : d?.server?.publish_ok === false ? 'Degraded' : 'Waiting');
+    setText('hero-sync', state.mode === 'public'
+      ? (publicFreshness?.ageSeconds == null ? publicFreshness?.label || '--' : `${formatDuration(publicFreshness.ageSeconds)} ago`)
+      : server.last_sync_success_at ? formatRelative(server.last_sync_success_at) : server.last_publish ? formatRelative(server.last_publish) : '--');
+    setText('hero-samples', formatNumber(Object.values(displayNodes).reduce((a, n) => a + (Number(n?.samples) || 0), 0)));
+    setText('health-worker', state.mode === 'local' ? (d.config ? 'Running' : 'Unknown') : 'Published snapshot');
+    setText('health-github', state.mode === 'public'
+      ? (publicFreshness?.label || 'Unknown')
+      : server.publish_ok === true ? 'Synced' : server.publish_ok === false ? 'Degraded' : 'Waiting');
     setText('health-threshold', `${formatNumber(d?.thresholds?.temperature_alert_c ?? d?.config?.temperature_alert_c ?? CONFIG.tempAlertDefault, 0)} °C`);
-    
-    // ===== FIX: Power state =====
-    const powerStatus = allGood ? 'Stable' : (onlineCount > 0 ? 'Partial' : 'Offline');
-    setText('health-power', powerStatus);
-    
-    setText('system-note', state.mode === 'local' ? 'Local control plane is active. Live sensor polling and GitHub publication run independently in the background.' : `Public snapshot mode. Last published snapshot: ${d.generated_at ? formatDate(new Date(d.generated_at), {year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}) : '--'}.`);
-    $('health-orb')?.style && ($('health-orb').style.background = allGood ? 'var(--green)' : 'var(--amber)');
 
+    const powerStatus = state.mode === 'public' && publicStale
+      ? 'Data delayed'
+      : allGood ? 'Stable' : (onlineCount > 0 ? 'Partial' : 'Offline');
+    setText('health-power', powerStatus);
+    setText('system-note', state.mode === 'local'
+      ? 'Local control plane is active. Sensor polling, market proxy and GitHub publication run independently.'
+      : publicFreshness?.message || 'Public snapshot mode. Freshness will be checked against the snapshot timestamp.');
+    $('health-orb')?.style && ($('health-orb').style.background = state.mode === 'public' && publicStale ? 'var(--amber)' : allGood ? 'var(--green)' : 'var(--amber)');
+
+    renderPublicFreshness(d, publicFreshness);
     const threshold = d?.thresholds?.temperature_alert_c ?? d?.config?.temperature_alert_c ?? CONFIG.tempAlertDefault;
-    for (const [board, node] of Object.entries(nodes)) {
+    for (const [board, node] of Object.entries(displayNodes)) {
       const oldNode = oldData?.nodes?.[board] || {};
       renderNode(board, node, threshold, oldNode);
     }
   }
+
+  function getPublicSnapshotFreshness(payload) {
+    const snapshotTimestamp = Date.parse(payload?.server?.publish_attempt_at || payload?.server?.snapshot_created_at || payload?.generated_at || '');
+    if (!Number.isFinite(snapshotTimestamp)) {
+      return { state: 'unknown', label: 'UNVERIFIED', ageSeconds: null, sampleAgeSeconds: null,
+        message: 'No valid snapshot timestamp is available. The public data cannot be confirmed as current.' };
+    }
+    const now = Date.now();
+    const rawAge = (now - snapshotTimestamp) / 1000;
+    if (rawAge < -60) {
+      const ahead = Math.abs(rawAge);
+      return { state: 'clock-skew', label: 'CLOCK AHEAD', ageSeconds: null, sampleAgeSeconds: null,
+        message: `The repository snapshot timestamp is ${formatDuration(ahead)} ahead of this browser clock. It is not marked as recently synchronized.` };
+    }
+    const ageSeconds = Math.max(0, rawAge);
+    const nodeEntries = Object.entries(payload?.nodes || {});
+    const sampleTimes = nodeEntries.map(([, node]) => Date.parse(node?.last_seen || '')).filter(Number.isFinite);
+    const latestSample = sampleTimes.length ? Math.max(...sampleTimes) : NaN;
+    const activeDay = payload?.server?.active_day;
+    const activeDayFiles = payload?.server?.active_day_files;
+    const hasFileInventory = Boolean(activeDay && activeDayFiles && typeof activeDayFiles === 'object' && !Array.isArray(activeDayFiles));
+    const activeDayFileCount = hasFileInventory ? Object.keys(activeDayFiles).filter(name => Number(activeDayFiles[name]?.rows) > 0).length : null;
+    const missingCurrentFiles = hasFileInventory ? nodeEntries.filter(([board, node]) => {
+      const sampleAt = Date.parse(node?.last_seen || '');
+      const recentlyOnline = Number.isFinite(sampleAt) && (now - sampleAt) >= -120000 && (now - sampleAt) <= 15 * 60 * 1000;
+      return recentlyOnline && !(Number(activeDayFiles[`${board}_${activeDay}.csv`]?.rows) > 0);
+    }).map(([board]) => board) : [];
+    const rawSampleAge = Number.isFinite(latestSample) ? (now - latestSample) / 1000 : Infinity;
+    if (Number.isFinite(rawSampleAge) && rawSampleAge < -60) {
+      return { state: 'clock-skew', label: 'SENSOR CLOCK AHEAD', ageSeconds, sampleAgeSeconds: null,
+        message: 'At least one sensor timestamp is in the future. The public telemetry is treated as unverified until the clock is corrected.' };
+    }
+    const sampleAgeSeconds = Number.isFinite(rawSampleAge) ? Math.max(0, rawSampleAge) : null;
+    const staleNodeNames = nodeEntries.filter(([board, node]) => {
+      const sampleAt = Date.parse(node?.last_seen || '');
+      if (!Number.isFinite(sampleAt)) return true;
+      const sampleAge = (now - sampleAt) / 1000;
+      return node?.online === false || sampleAge < -60 || sampleAge > CONFIG.publicSnapshotStaleSeconds;
+    }).map(([board]) => board);
+    let stateName = ageSeconds <= CONFIG.publicSnapshotFreshSeconds ? 'fresh'
+      : ageSeconds <= CONFIG.publicSnapshotStaleSeconds ? 'delayed' : 'stale';
+    if (!hasFileInventory || activeDayFileCount == null || activeDayFileCount === 0 || missingCurrentFiles.length || staleNodeNames.length) stateName = 'stale';
+    if (sampleAgeSeconds == null || sampleAgeSeconds > CONFIG.publicSnapshotStaleSeconds) stateName = 'stale';
+    else if (sampleAgeSeconds > CONFIG.publicSnapshotFreshSeconds && stateName === 'fresh') stateName = 'delayed';
+    const label = stateName === 'fresh' ? 'FRESH' : stateName === 'delayed' ? 'DELAYED' : 'STALE';
+    const fileNote = activeDayFileCount == null
+      ? 'Current-day CSV inventory is missing.'
+      : `${activeDayFileCount} current-day CSV file(s) contain recorded samples.`;
+    const missingNote = missingCurrentFiles.length
+      ? ` Missing current-day files for: ${missingCurrentFiles.join(', ')}.`
+      : '';
+    const nodeNote = staleNodeNames.length
+      ? ` Unavailable or stale sensors: ${staleNodeNames.join(', ')}.`
+      : '';
+    const sampleNote = sampleAgeSeconds == null ? 'latest sensor sample time is unknown' : `latest sensor sample is ${formatDuration(sampleAgeSeconds)} old`;
+    const message = stateName === 'fresh'
+      ? `Last confirmed GitHub publish was ${formatDuration(ageSeconds)} ago; ${sampleNote}. ${fileNote}`
+      : stateName === 'delayed'
+        ? `Public telemetry is delayed: last confirmed publish ${formatDuration(ageSeconds)} ago; ${sampleNote}. ${fileNote}${nodeNote}`
+        : `Public telemetry is stale or incomplete: last confirmed publish ${formatDuration(ageSeconds)} ago; ${sampleNote}. ${fileNote}${missingNote}${nodeNote} Do not use these values as live readings.`;
+    return { state: stateName, label, ageSeconds, sampleAgeSeconds, snapshotTimestamp, latestSample, activeDayFileCount, message };
+  }
+
+  function renderPublicFreshness(payload, freshness) {
+    const panel = $('public-freshness');
+    if (!panel) return;
+    if (state.mode !== 'public') {
+      panel.hidden = true;
+      return;
+    }
+    panel.hidden = false;
+    panel.dataset.state = freshness?.state || 'unknown';
+    setText('public-freshness-state', freshness?.label || 'UNVERIFIED');
+    setText('public-snapshot-age', freshness?.ageSeconds == null ? freshness?.label || '--' : `${formatDuration(freshness.ageSeconds)} ago`);
+    setText('public-last-sensor', freshness?.sampleAgeSeconds == null ? 'Unknown / clock issue' : `${formatDuration(freshness.sampleAgeSeconds)} ago`);
+    setText('public-day-files', freshness?.activeDayFileCount == null ? 'Unverified' : `${freshness.activeDayFileCount} file(s)`);
+    setText('public-freshness-note', freshness?.message || 'Snapshot freshness is not available.');
+  }
+
 
   async function renderNodeData(board) {
     try {
@@ -302,10 +418,11 @@
     const root = $(`room-${board}`);
     if (!root) return;
     const online = Boolean(node?.online);
+    const stale = state.mode === 'public' && Boolean(node?.public_stale);
     const dot = root.querySelector('.status-dot');
-    dot.style.background = online ? 'var(--green)' : 'var(--red)';
-    dot.style.boxShadow = online ? '0 0 0 5px rgba(81,227,155,.2)' : '0 0 0 5px rgba(255,111,142,.2)';
-    root.querySelector('.node-state-text').textContent = online ? 'ONLINE' : 'OFFLINE';
+    dot.style.background = online ? 'var(--green)' : stale ? 'var(--amber)' : 'var(--red)';
+    dot.style.boxShadow = online ? '0 0 0 5px rgba(81,227,155,.2)' : stale ? '0 0 0 5px rgba(255,201,107,.18)' : '0 0 0 5px rgba(255,111,142,.2)';
+    root.querySelector('.node-state-text').textContent = stale ? 'STALE DATA' : online ? 'ONLINE' : 'OFFLINE';
 
     const newTemp = node?.temperature;
     const newHum = node?.humidity;
@@ -332,7 +449,9 @@
   function formatRelative(value) {
     const d = new Date(value);
     if (Number.isNaN(d.getTime())) return '--';
-    const minutes = Math.floor((Date.now() - d.getTime()) / 60000);
+    const deltaMs = Date.now() - d.getTime();
+    if (deltaMs < -60000) return `clock ahead by ${formatDuration(Math.abs(deltaMs) / 1000)}`;
+    const minutes = Math.floor(deltaMs / 60000);
     if (minutes < 1) return 'just now';
     if (minutes < 60) return `${minutes}m ago`;
     const hours = Math.floor(minutes / 60);
@@ -810,27 +929,34 @@
   async function refreshOperationsStatus() {
     if (state.operationsBusy) return;
     if (state.mode !== 'local') {
-      setText('server-overall-state', 'PUBLIC SNAPSHOT MODE');
-      setText('server-overall-detail', 'Live runtime details are available on the local PC server.');
+      const snapshot = state.dashboard || {};
+      const freshness = getPublicSnapshotFreshness(snapshot);
+      state.publicFreshness = freshness;
+      renderPublicFreshness(snapshot, freshness);
+      const stale = freshness.state !== 'fresh';
+      setText('server-overall-state', freshness.state === 'fresh' ? 'PUBLIC SNAPSHOT FRESH' : freshness.state === 'clock-skew' ? 'SNAPSHOT CLOCK ERROR' : 'PUBLIC DATA STALE');
+      setText('server-overall-detail', freshness.message);
       setText('runtime-uptime', 'STATIC');
-      setText('runtime-http-state', 'Public GitHub Pages mirror');
-      setText('runtime-poll-interval', '5 sec');
-      setText('runtime-sensor-state', 'Published sensor snapshots only');
+      setText('runtime-http-state', 'GitHub Pages · read-only repository data');
+      setText('runtime-poll-interval', '10 sec');
+      setText('runtime-sensor-state', 'Local server polling cadence · published samples only');
       setText('runtime-sync-interval', '5 min');
-      setText('runtime-sync-state', 'Cloud sync is performed by the local PC');
+      setText('runtime-sync-state', freshness.label === 'FRESH' ? 'Latest published snapshot is within the freshness window' : 'Last confirmed GitHub publication is delayed or unverified');
       setText('runtime-audit-due', '24 hours');
-      setText('runtime-audit-state', 'Daily audit runs on the local PC');
+      setText('runtime-audit-state', 'Local server integrity audit · not live on Pages');
       setText('runtime-data-files', 'STATIC');
-      setText('runtime-data-size', 'Public data snapshot');
+      setText('runtime-data-size', 'Repository CSV/JSON snapshot');
       setText('runtime-sync-duration', '--');
-      setText('runtime-sync-last', 'Local server only');
+      setText('runtime-sync-last', freshness.ageSeconds == null ? freshness.label : `${formatDuration(freshness.ageSeconds)} since published snapshot`);
       setServiceState('service-http-state', 'PUBLIC', 'ok');
-      setServiceState('service-sensors-state', 'SNAPSHOT', 'neutral');
-      setServiceState('service-github-state', 'LOCAL SERVER', 'neutral');
+      setServiceState('service-sensors-state', stale ? 'STALE SNAPSHOT' : 'SNAPSHOT', stale ? 'warning' : 'ok');
+      setServiceState('service-github-state', stale ? 'VERIFY AGE' : 'RECENT SNAPSHOT', stale ? 'warning' : 'ok');
       setServiceState('service-market-state', 'LOCAL SERVER', 'neutral');
-      setText('runtime-service-count', '1 / 4 local services');
-      ['runtime-http-dot','runtime-sensor-dot','runtime-sync-dot','runtime-audit-dot','runtime-duration-dot'].forEach(id => setRuntimeDot(id, 'neutral'));
-      setText('sidebar-home-state', 'Snapshot');
+      setText('runtime-service-count', stale ? '1 / 4 verified' : '3 / 4 snapshot checks');
+      ['runtime-http-dot'].forEach(id => setRuntimeDot(id, 'ok'));
+      ['runtime-sensor-dot','runtime-sync-dot'].forEach(id => setRuntimeDot(id, stale ? 'warning' : 'ok'));
+      ['runtime-audit-dot','runtime-duration-dot'].forEach(id => setRuntimeDot(id, 'neutral'));
+      setText('sidebar-home-state', stale ? 'Snapshot stale' : 'Snapshot');
       return;
     }
 
@@ -845,13 +971,17 @@
       const online = nodeList.filter(node => node?.online).length;
       const total = nodeList.length;
       const latestPoll = diag.last_poll ? Date.parse(diag.last_poll) : 0;
-      const pollFresh = latestPoll > 0 && (Date.now() - latestPoll) < Math.max(15000, (Number(diag.poll_interval_seconds) || 5) * 3 * 1000);
+      const pollFresh = latestPoll > 0 && (Date.now() - latestPoll) < Math.max(15000, (Number(diag.poll_interval_seconds) || 10) * 3 * 1000);
       const syncEnabled = Boolean(diag.github_sync_enabled);
       const authProblem = Boolean(sync.auth_required) || /401|403|permission|credential|token/i.test(String(diag.publish_error || sync.last_error || ''));
       const syncProblem = Boolean(diag.publish_error || sync.last_error);
       const auditAt = diag.next_full_audit_at ? Date.parse(diag.next_full_audit_at) : 0;
       const auditRemaining = auditAt ? Math.max(0, Math.ceil((auditAt - Date.now()) / 1000)) : Number(diag.full_audit_interval_seconds) || 86400;
-      const lastSync = diag.last_publish ? formatRelative(diag.last_publish) : 'Not completed yet';
+      const lastSuccessAt = diag.last_sync_success_at || sync.last_success_at;
+      const lastAttemptAt = diag.last_sync_attempt_at || sync.last_attempt_at || diag.last_publish;
+      const lastSuccessAge = lastSuccessAt ? Math.max(0, (Date.now() - Date.parse(lastSuccessAt)) / 1000) : Infinity;
+      const syncFresh = Number.isFinite(lastSuccessAge) && lastSuccessAge <= (Number(diag.publish_interval_seconds) || 300) * 2;
+      const lastSync = lastSuccessAt ? `${formatRelative(lastSuccessAt)}${syncFresh ? '' : ' · stale'}` : 'No confirmed success yet';
       const lastAudit = diag.last_full_audit_at ? formatRelative(diag.last_full_audit_at) : 'First full audit is scheduled 24 hours after startup';
       const fileCount = Number(diag.data_file_count) || 0;
       const dataBytes = Number(diag.data_bytes) || 0;
@@ -860,7 +990,7 @@
       setText('runtime-http-state', `HTTP API online · port ${diag.port || 5000}`);
       setRuntimeDot('runtime-http-dot', 'ok');
 
-      setText('runtime-poll-interval', `${Number(diag.poll_interval_seconds) || 5} sec`);
+      setText('runtime-poll-interval', `${Number(diag.poll_interval_seconds) || 10} sec`);
       setText('runtime-sensor-state', `${Number(diag.poll_cycles) || 0} cycles · ${pollFresh ? 'last cycle ' + formatRelative(diag.last_poll) : 'waiting for fresh poll'}`);
       setRuntimeDot('runtime-sensor-dot', pollFresh ? (online === total && total > 0 ? 'ok' : 'warning') : 'error');
 
@@ -869,8 +999,8 @@
         ? 'Not configured · local telemetry remains active'
         : diag.sync_in_progress
           ? `Reconciliation in progress · started ${diag.sync_started_at ? formatRelative(diag.sync_started_at) : 'now'}`
-          : `${lastSync}${syncProblem ? ' · last result needs attention' : ' · scheduled reconciliation'}`);
-      setRuntimeDot('runtime-sync-dot', !syncEnabled ? 'neutral' : diag.sync_in_progress ? 'warning' : syncProblem ? 'error' : diag.publish_ok === true ? 'ok' : 'neutral');
+          : `${lastSync}${syncProblem ? ' · last result needs attention' : syncFresh ? ' · verified success' : ' · verify GitHub credentials/network'}`);
+      setRuntimeDot('runtime-sync-dot', !syncEnabled ? 'neutral' : diag.sync_in_progress ? 'warning' : syncProblem ? 'error' : syncFresh ? 'ok' : 'warning');
 
       setText('runtime-audit-due', diag.next_full_audit_at ? formatDuration(auditRemaining) : '24 hours');
       setText('runtime-audit-state', `${lastAudit}${sync.last_full_audit_files ? ` · ${formatNumber(sync.last_full_audit_files)} files checked` : ''}`);
@@ -881,6 +1011,7 @@
       setText('runtime-sync-duration', diag.last_sync_duration_seconds == null ? '--' : `${Number(diag.last_sync_duration_seconds).toFixed(1)}s`);
       const result = diag.last_sync_result || {};
       setText('runtime-sync-last', `${lastSync} · ↑${result.uploaded || 0} ↓${result.downloaded || 0} ∪${result.merged || 0}`);
+      setText('runtime-sync-interval', diag.sync_in_progress ? 'SYNCING' : `${Math.round((Number(diag.publish_interval_seconds) || 300) / 60)} min`);
       setRuntimeDot('runtime-duration-dot', diag.last_sync_duration_seconds == null ? 'neutral' : syncProblem ? 'warning' : 'ok');
 
       const sensorState = !pollFresh ? 'STALE' : total === 0 ? 'POLLING' : online === total ? `${online}/${total} ONLINE` : `${online}/${total} ONLINE`;
@@ -894,7 +1025,7 @@
 
       const overall = !pollFresh || online < total ? 'TELEMETRY DEGRADED' : authProblem ? 'CLOUD SYNC NEEDS ATTENTION' : 'SYSTEM OPERATIONAL';
       setText('server-overall-state', overall);
-      setText('server-overall-detail', `${online}/${Math.max(1,total)} sensor nodes online · polling every ${diag.poll_interval_seconds || 5}s`);
+      setText('server-overall-detail', `${online}/${Math.max(1,total)} sensor nodes online · polling every ${diag.poll_interval_seconds || 10}s`);
       setText('sidebar-home-state', !pollFresh || online < total ? 'Degraded' : 'Online');
       setText('sidebar-node-count', `${online}/${total || 2}`);
       setText('intro-updated', `Live · updated ${formatRelative(diag.generated_at)}`);
@@ -953,6 +1084,16 @@
       return true;
     });
     root.replaceChildren();
+    const counts = { poll: 0, market: 0, sync: 0 };
+    for (const row of state.logs) {
+      const categoryKey = String(row.category || '').toLowerCase();
+      if (categoryKey === 'poll') counts.poll++;
+      else if (categoryKey === 'market' && /Market snapshot (served|unavailable)/i.test(String(row.message || ''))) counts.market++;
+      else if (categoryKey === 'sync' || categoryKey === 'audit') counts.sync++;
+    }
+    setText('log-count-poll', formatNumber(counts.poll));
+    setText('log-count-market', formatNumber(counts.market));
+    setText('log-count-sync', formatNumber(counts.sync));
     if (!rows.length) {
       const placeholder = document.createElement('div');
       placeholder.className = 'log-placeholder';
@@ -967,6 +1108,7 @@
         const line = document.createElement('div');
         line.className = 'log-row';
         line.dataset.level = String(row.level || 'INFO').toUpperCase();
+        line.dataset.category = String(row.category || 'SYS').toUpperCase();
         const time = document.createElement('span');
         time.className = 'log-time';
         time.textContent = String(row.timestamp || '').slice(11, 19) || '--:--:--';
@@ -975,7 +1117,9 @@
         levelNode.textContent = String(row.level || 'INFO').toUpperCase().slice(0, 8);
         const categoryNode = document.createElement('span');
         categoryNode.className = 'log-category';
-        categoryNode.textContent = String(row.category || 'SYS').toUpperCase().slice(0, 8);
+        const categoryKey = String(row.category || 'SYS').toUpperCase();
+        const categoryMeta = { POLL: '◉ SENSORS', MARKET: '↗ MARKET', SYNC: '⟳ SYNC', AUDIT: '⌕ AUDIT', SYS: '⌘ SYSTEM', CFG: '⚙ CONFIG', SEC: '◆ SECURITY' };
+        categoryNode.textContent = categoryMeta[categoryKey] || `• ${categoryKey.slice(0, 7)}`;
         const message = document.createElement('span');
         message.className = 'log-message';
         message.textContent = String(row.message || '');
@@ -985,6 +1129,27 @@
     }
     if (nearBottom || state.logs.length <= 1) root.scrollTop = root.scrollHeight;
     setText('log-status', `${rows.length} shown · ${state.logs.length} buffered · latest #${state.logLastId}${state.logPaused ? ' · paused' : ''}`);
+  }
+
+  function exportServerLogs() {
+    const rows = state.logs.filter(row => Number(row.id) > state.logClearedAt);
+    if (!rows.length) {
+      showToast('There are no buffered log events to export.', 'error');
+      return;
+    }
+    const headers = ['timestamp', 'level', 'category', 'message'];
+    const quoteCsv = value => `"${String(value ?? '').replace(/"/g, '""')}"`;
+    const csv = [headers.join(','), ...rows.map(row => headers.map(key => quoteCsv(row[key])).join(','))].join('\r\n');
+    const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `pysmarthome-server-logs-${tehranDateISO()}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    showToast(`Exported ${rows.length} log events.`, 'ok');
   }
 
   function initNavigation() {
@@ -1086,6 +1251,7 @@
       if (!state.logPaused) renderServerLogs();
       else setText('log-status', `${state.logs.length} buffered · stream paused in view`);
     });
+    $('log-export-btn')?.addEventListener('click', exportServerLogs);
     $('log-clear-btn')?.addEventListener('click', () => {
       state.logClearedAt = state.logLastId;
       state.logs = [];

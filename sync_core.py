@@ -149,12 +149,31 @@ def validate_json_data(name: str, raw: bytes) -> dict[str, Any]:
         raise ValueError(f"{name} must contain a non-empty JSON object")
 
     if name == "status.json":
-        if "generated_at" in payload and not _valid_iso_timestamp(payload.get("generated_at")):
-            raise ValueError("status.json has an invalid generated_at timestamp")
+        if "generated_at" in payload:
+            if not _valid_iso_timestamp(payload.get("generated_at")):
+                raise ValueError("status.json has an invalid generated_at timestamp")
+            # A future-dated snapshot used to win lexicographic timestamp merges,
+            # keeping stale GitHub Pages data in place indefinitely. Treat a
+            # timestamp more than one minute ahead as clock-skew/corruption.
+            stamp = dt.datetime.fromisoformat(str(payload["generated_at"]).replace("Z", "+00:00"))
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=dt.timezone.utc)
+            if stamp.astimezone(dt.timezone.utc) > dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=1):
+                raise ValueError("status.json generated_at is in the future; refusing to trust stale/clock-skewed snapshot")
         if "nodes" in payload and not isinstance(payload.get("nodes"), dict):
             raise ValueError("status.json nodes must be an object")
-        if "server" in payload and not isinstance(payload.get("server"), dict):
-            raise ValueError("status.json server must be an object")
+        if "server" in payload:
+            if not isinstance(payload.get("server"), dict):
+                raise ValueError("status.json server must be an object")
+            publish_marker = payload["server"].get("publish_attempt_at")
+            if publish_marker is not None:
+                if not _valid_iso_timestamp(publish_marker):
+                    raise ValueError("status.json has an invalid publish_attempt_at timestamp")
+                marker = dt.datetime.fromisoformat(str(publish_marker).replace("Z", "+00:00"))
+                if marker.tzinfo is None:
+                    marker = marker.replace(tzinfo=dt.timezone.utc)
+                if marker.astimezone(dt.timezone.utc) > dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=1):
+                    raise ValueError("status.json publish_attempt_at is in the future; refusing to trust clock-skewed snapshot")
         return payload
 
     if name == "outage_schedule.json":

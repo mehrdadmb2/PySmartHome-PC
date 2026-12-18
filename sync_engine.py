@@ -83,6 +83,7 @@ class GitHubSyncEngine:
         self.logger = logger or logging.getLogger("pysmarthome.sync")
         self.io_lock = io_lock or threading.RLock()
         self.max_ref_attempts = max(1, min(5, int(max_ref_attempts)))
+        self._last_commit_paths: list[str] = []
         self.api_base = f"https://api.github.com/repos/{owner}/{repo}"
         self.state_path = self.data_dir / STATE_NAME
 
@@ -95,7 +96,7 @@ class GitHubSyncEngine:
             "Accept": "application/vnd.github+json",
             "Authorization": f"Bearer {self.token}",
             "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "PySmartHome-PC/4.4.0",
+            "User-Agent": "PySmartHome-PC/4.5.1",
         }
 
     def _request(
@@ -228,7 +229,7 @@ class GitHubSyncEngine:
         """Take a stable byte snapshot; never hold the sensor write lock while parsing.
 
         Full 24-hour audits may parse large historical CSV files. Validation is
-        intentionally outside ``io_lock`` so the five-second sensor collector
+        intentionally outside ``io_lock`` so the ten-second sensor collector
         can continue appending new samples while an audit runs.
         """
         files: dict[str, bytes] = {}
@@ -423,6 +424,7 @@ class GitHubSyncEngine:
         desired = dict(files)
         desired[MANIFEST_NAME] = manifest_raw
         changed: list[dict[str, str]] = []
+        self._last_commit_paths = []
         for name, raw in sorted(desired.items()):
             path = f"data/{name}"
             desired_sha = git_blob_sha(raw)
@@ -441,6 +443,7 @@ class GitHubSyncEngine:
         if not changed:
             return None
 
+        self._last_commit_paths = [item["path"][5:] for item in changed if item.get("path", "").startswith("data/")]
         tree = self._request("POST", "git/trees", {
             "base_tree": base_tree_sha,
             "tree": changed,
@@ -626,8 +629,18 @@ class GitHubSyncEngine:
                 "duration_seconds": round(time.monotonic() - started, 2),
             }
 
-    def sync_once(self, deep_audit: bool = False) -> dict[str, Any]:
-        """Run one safe two-way sync; deep_audit validates every local data file."""
+    def sync_once(
+        self,
+        deep_audit: bool = False,
+        required_files: list[str] | tuple[str, ...] | None = None,
+    ) -> dict[str, Any]:
+        """Run a safe two-way sync and verify any required active-day sensor files."""
+        required_names = sorted({name for name in (required_files or ()) if self._managed_name(name) and name.endswith(".csv")})
+        self._last_commit_paths = []
+        self.logger.info(
+            "GitHub sync engine entered • required active-day files=%s • deep_audit=%s",
+            len(required_names), deep_audit, extra={"category": "SYNC"},
+        )
         state = self._load_state()
         self._baseline_reconciled = 0
         fingerprint = self._token_fingerprint()
@@ -672,14 +685,24 @@ class GitHubSyncEngine:
                 self._baseline_reconciled = 0
                 local_files, invalid_local = self._read_local_files(force_validate=deep_audit)
                 head_sha, base_tree_sha, remote_tree = self._get_branch_tree()
+                self.logger.info(
+                    "GitHub repository inventory loaded • branch=%s • managed remote files=%s",
+                    self.branch, len(remote_tree), extra={"category": "SYNC"},
+                )
                 remote_manifest = self._load_remote_manifest(remote_tree)
                 expected_files = remote_manifest.get("files", {}) if isinstance(remote_manifest.get("files"), dict) else {}
 
                 candidates = set(local_files) | set(remote_tree) | set(expected_files)
                 merged_files: dict[str, bytes] = {}
-                for name in sorted(candidates):
-                    if not self._managed_name(name):
-                        continue
+                candidate_names = [name for name in sorted(candidates) if self._managed_name(name)]
+                candidate_total = len(candidate_names)
+                for candidate_index, name in enumerate(candidate_names, start=1):
+                    if candidate_index == 1 or candidate_index % 25 == 0 or candidate_index == candidate_total:
+                        self.logger.info(
+                            "Reconciliation progress • %s/%s managed files • current=%s",
+                            candidate_index, candidate_total, name,
+                            extra={"category": "SYNC"},
+                        )
                     local_raw = local_files.get(name)
                     if local_raw is None and name in invalid_local:
                         self.logger.warning("Local %s failed validation: %s", name, invalid_local[name])
@@ -741,6 +764,22 @@ class GitHubSyncEngine:
                     if not item or item.get("sha") != git_blob_sha(raw):
                         counts["uploaded"] += 1
 
+                missing_required_local = [name for name in required_names if name not in final_local]
+                if missing_required_local:
+                    raise GitHubSyncError(
+                        "Required current-day sensor file(s) are missing or invalid locally: "
+                        + ", ".join(missing_required_local)
+                    )
+
+                changed_now = [
+                    name for name, raw in final_local.items()
+                    if not remote_tree.get(name) or remote_tree[name].get("sha") != git_blob_sha(raw)
+                ]
+                self.logger.info(
+                    "Reconciliation plan ready • local=%s • remote=%s • changed=%s • active-day required=%s",
+                    len(final_local), len(remote_tree), len(changed_now), len(required_names),
+                    extra={"category": "SYNC"},
+                )
                 self._write_manifest_local(final_manifest_raw)
                 try:
                     new_commit_sha = self._commit_changes(head_sha, base_tree_sha, remote_tree, final_local, final_manifest_raw)
@@ -755,7 +794,6 @@ class GitHubSyncEngine:
                     continue
 
             state.update({
-                "last_success_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 "last_error": None,
                 "last_error_kind": None,
                 "auth_required": False,
@@ -775,8 +813,36 @@ class GitHubSyncEngine:
             })
             # The manifest and all data files are now in the same commit, so the
             # queue is durable even if the process exits immediately afterwards.
+            verified_required = []
+            for name in required_names:
+                desired_raw = final_local.get(name)
+                desired_sha = git_blob_sha(desired_raw) if desired_raw is not None else None
+                remote_sha_before = remote_tree.get(name, {}).get("sha")
+                if desired_sha and (remote_sha_before == desired_sha or name in self._last_commit_paths):
+                    verified_required.append(name)
+            missing_required_remote = sorted(set(required_names) - set(verified_required))
+            if missing_required_remote:
+                raise GitHubSyncError(
+                    "Current-day sensor file(s) were not confirmed in the GitHub commit: "
+                    + ", ".join(missing_required_remote)
+                )
+
+            # Only advance the successful-sync clock after the required active-day
+            # files have been verified as present in this commit or already at the
+            # exact desired Git blob SHA. A failed verification must not look fresh.
+            state["last_success_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            state["last_published_paths"] = list(self._last_commit_paths)
             self._save_state(state)
-            return {"ok": True, "committed": committed, **counts, "state": state, "last_full_audit_at": state.get("last_full_audit_at")}
+            return {
+                "ok": True,
+                "committed": committed,
+                "commit_sha": head_sha if committed else state.get("last_commit"),
+                "published_paths": list(self._last_commit_paths),
+                "verified_required_files": verified_required,
+                **counts,
+                "state": state,
+                "last_full_audit_at": state.get("last_full_audit_at"),
+            }
         except (GitHubAuthenticationError, GitHubPermissionError) as exc:
             state["last_error"] = str(exc)
             if deep_audit:

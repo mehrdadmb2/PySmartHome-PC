@@ -363,3 +363,52 @@ def test_local_integrity_audit_runs_without_github_and_detects_missing_or_invali
     state = engine.status()
     assert state["last_full_audit_at"] == result["last_full_audit_at"]
     assert state["last_full_audit_error"]
+
+
+def test_sync_verifies_required_current_day_files_are_in_remote_commit(tmp_path):
+    name = "esp32_1_2026-12-18.csv"
+    raw = b"time,temperature,humidity\n12:00:00,23.0,40.0\n12:00:10,23.1,40.2\n"
+    (tmp_path / name).write_bytes(raw)
+    engine, fake = make_engine(tmp_path, {})
+    result = engine.sync_once(required_files=[name])
+    assert result["ok"] is True
+    assert result["verified_required_files"] == [name]
+    assert name in result["published_paths"]
+    published = fake.current_files()[name]
+    assert parse_sensor_csv(published) == parse_sensor_csv(raw)
+
+
+def test_sync_fails_clearly_when_required_current_day_file_is_not_present_locally(tmp_path):
+    engine, _ = make_engine(tmp_path, {})
+    result = engine.sync_once(required_files=["esp32_s3_2026-12-18.csv"])
+    assert result["ok"] is False
+    assert "Required current-day sensor file" in result["error"]
+
+
+def test_sync_replaces_future_dated_remote_status_with_current_local_snapshot(tmp_path):
+    import datetime as dt
+    import json
+
+    local_status = {"generated_at": dt.datetime.now(dt.timezone.utc).isoformat(), "nodes": {"fresh": True}, "server": {}}
+    future_status = {"generated_at": (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=7)).isoformat(), "nodes": {"stale": True}, "server": {}}
+    local_raw = (json.dumps(local_status) + "\n").encode()
+    future_raw = (json.dumps(future_status) + "\n").encode()
+    (tmp_path / "status.json").write_bytes(local_raw)
+    engine, fake = make_engine(tmp_path, {"status.json": future_raw})
+    result = engine.sync_once()
+    assert result["ok"] is True
+    published = json.loads(fake.current_files()["status.json"].decode())
+    assert published["nodes"] == {"fresh": True}
+
+
+def test_failed_required_file_verification_does_not_advance_last_success(tmp_path, monkeypatch):
+    import json
+    name = "esp32_1_2026-12-18.csv"
+    (tmp_path / name).write_bytes(b"time,temperature,humidity\n12:00:00,23.0,40.0\n")
+    engine, _fake = make_engine(tmp_path, {})
+    previous_success = "2026-12-18T10:00:00Z"
+    engine.state_path.write_text(json.dumps({"last_success_at": previous_success}), encoding="utf-8")
+    monkeypatch.setattr(engine, "_commit_changes", lambda *_args, **_kwargs: None)
+    result = engine.sync_once(required_files=[name])
+    assert result["ok"] is False
+    assert result["state"]["last_success_at"] == previous_success

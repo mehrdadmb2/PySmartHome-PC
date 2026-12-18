@@ -17,7 +17,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Vazirmatn:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=4.5.1">
 </head>
 <body>
   <div class="app-shell" id="app-shell">
@@ -45,7 +45,7 @@
       <div class="sidebar-spacer"></div>
       <div class="sidebar-health-card">
         <div class="sidebar-health-head"><span class="sidebar-health-pulse"></span><span>HOME STATUS</span><b id="sidebar-home-state">Checking</b></div>
-        <div class="sidebar-health-row"><span>Sampling interval</span><strong>5 sec</strong></div>
+        <div class="sidebar-health-row"><span>Sampling interval</span><strong>10 sec</strong></div>
         <div class="sidebar-health-row"><span>Cloud sync</span><strong>5 min</strong></div>
         <div class="sidebar-health-row"><span>Integrity audit</span><strong>24 hours</strong></div>
       </div>
@@ -113,6 +113,19 @@
       </div>
     </section>
 
+    <section class="public-freshness glass-panel" id="public-freshness" data-state="unknown" hidden aria-live="polite">
+      <div class="public-freshness-icon">◷</div>
+      <div class="public-freshness-copy">
+        <span class="eyebrow">GITHUB PAGES / DATA FRESHNESS</span>
+        <strong id="public-freshness-state">CHECKING SNAPSHOT</strong>
+        <p id="public-freshness-note">Checking the actual age of the published data. Future or missing timestamps are never treated as fresh.</p>
+      </div>
+      <div class="public-freshness-metrics">
+        <div><small>TIME SINCE LAST CONFIRMED SYNC</small><strong id="public-snapshot-age">--</strong></div>
+        <div><small>LATEST SENSOR SAMPLE</small><strong id="public-last-sensor">--</strong></div>
+        <div><small>CURRENT-DAY CSV FILES</small><strong id="public-day-files">--</strong></div>
+      </div>
+    </section>
 
     <section class="sync-overview glass-panel" id="sync-overview" aria-labelledby="sync-overview-title">
       <div class="sync-overview-head">
@@ -150,7 +163,7 @@
     </section>
 
     <section class="section-block" id="devices">
-      <div class="section-heading"><div><span class="eyebrow">ROOM TELEMETRY</span><h3>Live environment</h3></div><span class="section-badge" id="telemetry-refresh">LIVE • 5s</span></div>
+      <div class="section-heading"><div><span class="eyebrow">ROOM TELEMETRY</span><h3>Live environment</h3></div><span class="section-badge" id="telemetry-refresh">LIVE • 10s</span></div>
       <div class="room-grid">
         <article class="room-card glass-panel" id="room-esp32_1">
           <div class="room-topline"><div class="room-title"><div class="node-logo purple"><img src="assets/nodes/esp32-hub.svg" alt=""></div><div><span class="room-kicker">NODE 01</span><h4>Room 1 <em>• Hub</em></h4></div></div><div class="node-state"><span class="status-dot"></span><span class="node-state-text">OFFLINE</span></div></div>
@@ -240,7 +253,7 @@
       </div>
       <div class="runtime-metrics-grid">
         <article class="runtime-metric-card"><div class="runtime-metric-top"><span class="runtime-icon violet">◫</span><span class="runtime-card-label">SERVER UPTIME</span><span class="runtime-status-dot" id="runtime-http-dot"></span></div><strong id="runtime-uptime">--</strong><small id="runtime-http-state">HTTP service · checking</small></article>
-        <article class="runtime-metric-card"><div class="runtime-metric-top"><span class="runtime-icon cyan">⌁</span><span class="runtime-card-label">SENSOR COLLECTION</span><span class="runtime-status-dot" id="runtime-sensor-dot"></span></div><strong id="runtime-poll-interval">5 sec</strong><small id="runtime-sensor-state">Independent polling worker</small></article>
+        <article class="runtime-metric-card"><div class="runtime-metric-top"><span class="runtime-icon cyan">⌁</span><span class="runtime-card-label">SENSOR COLLECTION</span><span class="runtime-status-dot" id="runtime-sensor-dot"></span></div><strong id="runtime-poll-interval">10 sec</strong><small id="runtime-sensor-state">Independent polling worker</small></article>
         <article class="runtime-metric-card"><div class="runtime-metric-top"><span class="runtime-icon green">⟳</span><span class="runtime-card-label">GITHUB SYNC</span><span class="runtime-status-dot" id="runtime-sync-dot"></span></div><strong id="runtime-sync-interval">5 min</strong><small id="runtime-sync-state">Waiting for first reconciliation</small></article>
         <article class="runtime-metric-card"><div class="runtime-metric-top"><span class="runtime-icon amber">⌕</span><span class="runtime-card-label">FULL DATA AUDIT</span><span class="runtime-status-dot" id="runtime-audit-dot"></span></div><strong id="runtime-audit-due">24 hours</strong><small id="runtime-audit-state">Daily integrity verification</small></article>
         <article class="runtime-metric-card"><div class="runtime-metric-top"><span class="runtime-icon blue">▤</span><span class="runtime-card-label">DATA INVENTORY</span><span class="runtime-status-dot"></span></div><strong id="runtime-data-files">--</strong><small id="runtime-data-size">CSV and JSON files · local</small></article>
@@ -250,8 +263,8 @@
         <div class="service-board">
           <div class="subpanel-heading"><div><span class="eyebrow">ACTIVE SERVICES</span><h4>Runtime services</h4></div><span class="subtle-counter" id="runtime-service-count">0 / 4 healthy</span></div>
           <div class="service-row" data-service="http"><span class="service-logo service-http">W</span><div class="service-copy"><strong>HTTP API / Waitress</strong><small>Dashboard, diagnostics and local data endpoints</small></div><span class="service-state" id="service-http-state">Checking</span></div>
-          <div class="service-row" data-service="sensors"><span class="service-logo service-sensors">◉</span><div class="service-copy"><strong>ESP32 sensor collector</strong><small>Two independent room pollers · every 5 seconds</small></div><span class="service-state" id="service-sensors-state">Checking</span></div>
-          <div class="service-row" data-service="github"><span class="service-logo service-github">GH</span><div class="service-copy"><strong>GitHub data protection</strong><small>Two-way merge · atomic manifest commit · 5-minute cycle</small></div><span class="service-state" id="service-github-state">Checking</span></div>
+          <div class="service-row" data-service="sensors"><span class="service-logo service-sensors">◉</span><div class="service-copy"><strong>ESP32 sensor collector</strong><small>Two independent room pollers · every 10 seconds</small></div><span class="service-state" id="service-sensors-state">Checking</span></div>
+          <div class="service-row" data-service="github"><span class="service-logo service-github">GH</span><div class="service-copy"><strong>GitHub data protection</strong><small>Two-way merge · current-day file verification · 5-minute cycle</small></div><span class="service-state" id="service-github-state">Checking</span></div>
           <div class="service-row" data-service="market"><span class="service-logo service-market">↗</span><div class="service-copy"><strong>Market snapshot proxy</strong><small>Validated local cache · 5-minute provider refresh</small></div><span class="service-state" id="service-market-state">Checking</span></div>
           <div class="service-footnote"><span class="footnote-icon">i</span><span>Historical file validation runs as a separate daily audit. It does not own or pause the sensor write lock.</span></div>
         </div>
@@ -261,7 +274,12 @@
             <label class="log-search-wrap"><span>⌕</span><input type="search" id="log-search" placeholder="Filter events…"></label>
             <select id="log-level-filter" aria-label="Filter by level"><option value="all">All levels</option><option value="INFO">Info</option><option value="WARNING">Warning</option><option value="ERROR">Error</option></select>
             <select id="log-category-filter" aria-label="Filter by category"><option value="all">All services</option><option value="POLL">Sensors</option><option value="SYNC">GitHub sync</option><option value="AUDIT">Integrity audit</option><option value="SYS">System</option><option value="MARKET">Market</option></select>
-            <button class="log-tool-button" id="log-pause-btn" type="button">Ⅱ Pause</button>
+            <button class="log-tool-button" id="log-export-btn" type="button">↓ Export</button><button class="log-tool-button" id="log-pause-btn" type="button">Ⅱ Pause</button>
+          </div>
+          <div class="log-activity-strip" aria-label="Buffered server event counts">
+            <div class="log-activity-item sensors"><span>◉ SENSOR EVENTS</span><strong id="log-count-poll">0</strong><small>telemetry polls</small></div>
+            <div class="log-activity-item market"><span>↗ MARKET REQUESTS</span><strong id="log-count-market">0</strong><small>ESP32 price fetches</small></div>
+            <div class="log-activity-item sync"><span>⟳ SYNC EVENTS</span><strong id="log-count-sync">0</strong><small>GitHub / audit</small></div>
           </div>
           <div class="log-terminal" id="server-log-list" role="log" aria-live="polite" aria-relevant="additions text"><div class="log-placeholder"><span class="terminal-spinner"></span><strong>Connecting to server event stream</strong><small>Live sensor readings and server activity will appear here.</small></div></div>
           <div class="log-console-foot"><span id="log-status">Waiting for log events…</span><div><button class="text-tool-button" id="log-clear-btn" type="button">Clear view</button><button class="text-tool-button" id="log-bottom-btn" type="button">Latest ↓</button></div></div>
@@ -316,7 +334,7 @@
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@2.2.0/dist/chartjs-plugin-zoom.min.js"></script>
   <script src="bg.js" defer></script>
-  <script src="app.js" defer></script>
+  <script src="app.js?v=4.5.1" defer></script>
   <script src="analytics-loader.js" defer></script>
 </body>
 </html>

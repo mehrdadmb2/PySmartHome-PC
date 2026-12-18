@@ -1,4 +1,5 @@
 import hashlib
+import datetime as dt
 import json
 
 import pytest
@@ -103,3 +104,28 @@ def test_manifest_revalidates_file_when_hash_changes(monkeypatch):
     second = build_manifest({"esp32_1_2026-12-18.csv": changed_raw}, cached_manifest=first)
     assert second["files"]["esp32_1_2026-12-18.csv"]["sha256"] != first["files"]["esp32_1_2026-12-18.csv"]["sha256"]
     assert second["files"]["esp32_1_2026-12-18.csv"]["rows"] == 1
+
+
+def test_status_snapshot_with_future_timestamp_is_rejected():
+    future = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=7)).isoformat()
+    raw = json.dumps({"generated_at": future, "nodes": {}, "server": {}}).encode()
+    with pytest.raises(ValueError, match="in the future"):
+        validate_json_data("status.json", raw)
+
+
+def test_status_snapshot_with_future_timestamp_is_not_mergeable():
+    local = json.dumps({"generated_at": dt.datetime.now(dt.timezone.utc).isoformat(), "nodes": {"local": True}}).encode()
+    remote = json.dumps({"generated_at": (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=7)).isoformat(), "nodes": {"stale": True}}).encode()
+    with pytest.raises(ValueError, match="in the future"):
+        merge_json_data("status.json", local, remote)
+
+
+def test_status_snapshot_rejects_future_publish_attempt_marker():
+    now = dt.datetime.now(dt.timezone.utc)
+    raw = json.dumps({
+        "generated_at": now.isoformat(),
+        "nodes": {},
+        "server": {"publish_attempt_at": (now + dt.timedelta(days=1)).isoformat()},
+    }).encode()
+    with pytest.raises(ValueError, match="publish_attempt_at is in the future"):
+        validate_json_data("status.json", raw)

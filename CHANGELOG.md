@@ -1,3 +1,19 @@
+## 4.5.1 - 2026-12-18
+
+### Sensor and GitHub reliability
+- Increase PC sensor polling cadence to 10 seconds and reflect the interval consistently in diagnostics, dashboard labels, and startup logs.
+- Make GitHub sync startup and each reconciliation stage visible in the server event stream; keep the worker alive if an unexpected preflight error occurs.
+- Log managed-file reconciliation progress and explicitly verify current-day sensor CSV paths in the final GitHub commit before advancing `last_success_at`.
+- Publish a `publish_attempt_at` marker inside `status.json`; when it appears on GitHub Pages, it represents a repository transaction that actually included that marker.
+- Reject future-dated `status.json` snapshots (more than one minute ahead) so stale clock-skewed remote status cannot override the latest local snapshot.
+- Retain the previous successful-sync timestamp whenever a required-file verification fails.
+
+### GitHub Pages and observability
+- Show age since the last confirmed publish marker and age of the latest sensor sample independently; future/missing timestamps are never treated as fresh.
+- Add unique query keys to public JSON/CSV reads and bump the service-worker shell cache version to 4.5.1.
+- Log each ESP32 market request, including HTTP 503 when no cache is available and warnings when stale market values are served.
+- Refine market-event counters so periodic market-provider refreshes are not confused with ESP32 price-fetch requests.
+
 ## 4.4.0 - 2026-12-18
 
 ### Runtime reliability

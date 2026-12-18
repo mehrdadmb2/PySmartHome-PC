@@ -25,6 +25,7 @@ import time
 from collections import deque
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
+from urllib.parse import urlparse
 from typing import Any
 
 import requests
@@ -32,7 +33,7 @@ from flask import Flask, jsonify, request, send_from_directory
 from werkzeug.utils import secure_filename
 
 from sync_engine import GitHubSyncEngine
-from sync_core import canonicalize_sensor_csv
+from sync_core import canonicalize_sensor_csv, parse_sensor_csv
 
 # In a PyInstaller build, persistent data/config belongs beside the executable,
 # while immutable application assets live in the bundled resource directory.
@@ -132,9 +133,9 @@ if LAN_ACCESS_ENABLED:
 else:
     HOST = _requested_host if _requested_host and _requested_host not in {"0.0.0.0", "::"} else "127.0.0.1"
 PORT = env_int("PYSMART_HOME_PORT", 5000, 1, 65535)
-# Required operating cadence: sensor samples every 5 seconds and GitHub sync every 5 minutes.
+# Required operating cadence: sensor samples every 10 seconds and GitHub sync every 5 minutes.
 # These are intentionally fixed so stale .env values cannot silently slow telemetry.
-POLL_INTERVAL = 5
+POLL_INTERVAL = 10
 PUBLISH_INTERVAL = 300
 FULL_AUDIT_INTERVAL = 24 * 60 * 60
 NODE_TIMEOUT = env_int("PYSMART_HOME_NODE_TIMEOUT", 45, 20, 86400)
@@ -332,12 +333,22 @@ runtime: dict[str, Any] = {
     "last_publish": None,
     "last_publish_ok": None,
     "publish_error": None,
+    "last_sync_attempt_at": None,
+    "last_sync_success_at": None,
+    "last_sync_error": None,
     "poll_cycles": 0,
     "sync_in_progress": False,
     "sync_started_at": None,
     "last_sync_duration_seconds": None,
     "last_full_audit_at": None,
     "next_full_audit_at": None,
+    "market_sensor_requests": 0,
+    "market_sensor_successes": 0,
+    "market_sensor_failures": 0,
+    "market_sensor_stale_responses": 0,
+    "market_sensor_last_request_at": None,
+    "market_sensor_last_success_at": None,
+    "market_sensor_last_client": None,
 }
 
 # ----------------------------- time/helpers ---------------------------------
@@ -574,7 +585,7 @@ def read_samples(board: str, date_value: str) -> list[dict[str, Any]]:
 # without sharing mutable requests.Session state with each other or GitHub sync.
 sensor_sessions = {board: requests.Session() for board in BOARDS}
 for _sensor_session in sensor_sessions.values():
-    _sensor_session.headers.update({"User-Agent": "PySmartHome-PC/4.4.0"})
+    _sensor_session.headers.update({"User-Agent": "PySmartHome-PC/4.5.1"})
 github_session = requests.Session()
 
 
@@ -676,103 +687,204 @@ def github_sync_status() -> dict[str, Any]:
 
 
 def build_status_snapshot() -> dict[str, Any]:
+    """Build the public snapshot from current in-memory telemetry and sync state.
+
+    generated_at is deliberately a snapshot-build timestamp. A copy found on
+    GitHub Pages proves that this snapshot was committed, but its age is still
+    checked by the browser; it is never treated as proof of live sensor health.
+    """
+    sync_state = github_sync_status()
+    generated_at = iso_now()
+    active_day = today().isoformat()
+    active_day_files: dict[str, dict[str, Any]] = {}
+    for board in BOARDS:
+        name = f"{board}_{active_day}.csv"
+        path = DATA_DIR / name
+        try:
+            with data_lock:
+                raw = path.read_bytes() if path.is_file() else b""
+            if raw:
+                try:
+                    row_count = len(parse_sensor_csv(raw))
+                    valid_csv = True
+                except ValueError:
+                    row_count = 0
+                    valid_csv = False
+                    logger.warning("Current-day sensor file is invalid and will not be reported as fresh • %s", name, extra={"category": "DATA"})
+                active_day_files[name] = {
+                    "size_bytes": len(raw),
+                    "rows": row_count,
+                    "valid": valid_csv,
+                    "sha256": __import__("hashlib").sha256(raw).hexdigest(),
+                }
+        except OSError:
+            continue
+
     with state_lock:
         now_ts = time.time()
+        nodes = {
+            board: {
+                "name": cfg["name"],
+                "online": (now_ts - float(sensors[board]["last_seen_epoch"])) <= NODE_TIMEOUT,
+                "temperature": sensors[board]["temperature"],
+                "humidity": sensors[board]["humidity"],
+                "last_seen": sensors[board]["last_success"],
+                "latency_ms": sensors[board]["latency_ms"],
+                "samples": sensors[board]["samples"],
+                "consecutive_failures": sensors[board]["consecutive_failures"],
+            }
+            for board, cfg in BOARDS.items()
+        }
         return {
-            "schema_version": 4,
-            "generated_at": iso_now(),
+            "schema_version": 6,
+            "generated_at": generated_at,
             "timezone": "Asia/Tehran",
-            "nodes": {
-                board: {
-                    "name": cfg["name"],
-                    "online": (now_ts - float(sensors[board]["last_seen_epoch"])) <= NODE_TIMEOUT,
-                    "temperature": sensors[board]["temperature"],
-                    "humidity": sensors[board]["humidity"],
-                    "last_seen": sensors[board]["last_success"],
-                    "latency_ms": sensors[board]["latency_ms"],
-                    "samples": sensors[board]["samples"],
-                    "consecutive_failures": sensors[board]["consecutive_failures"],
-                }
-                for board, cfg in BOARDS.items()
-            },
+            "nodes": nodes,
             "server": {
-                "uptime_seconds": max(0, int(time.time() - runtime["started_at"])),
+                "uptime_seconds": max(0, int(now_ts - runtime["started_at"])),
                 "last_poll": runtime["last_poll"],
+                # last_publish remains for backwards compatibility. New clients
+                # use snapshot age and last_successful_sync_at as separate facts.
                 "last_publish": runtime["last_publish"],
                 "publish_ok": runtime["last_publish_ok"],
+                "last_sync_attempt_at": runtime.get("last_sync_attempt_at"),
+                "last_successful_sync_at": sync_state.get("last_success_at"),
+                "last_sync_error": runtime.get("last_sync_error") or sync_state.get("last_error"),
+                "last_sync_duration_seconds": runtime.get("last_sync_duration_seconds"),
+                "sync_in_progress": runtime.get("sync_in_progress", False),
+                "poll_interval_seconds": POLL_INTERVAL,
+                "publish_interval_seconds": PUBLISH_INTERVAL,
+                "active_day": active_day,
+                "active_day_files": active_day_files,
+                "snapshot_created_at": generated_at,
             },
             "thresholds": {"temperature_alert_c": TEMP_ALERT_THRESHOLD},
         }
 
 
 def publish_to_github_once(deep_audit: bool = False) -> bool:
-    """Reconcile local/GitHub data without ever pausing sensor collection."""
+    """Reconcile local/GitHub data without ever pausing sensor collection.
+
+    The current Iran-day CSVs are explicitly supplied as required publication
+    targets. The sync engine confirms that each exists in the remote commit (or
+    already has the exact remote blob SHA) before the cycle is reported healthy.
+    """
     sync_started = time.monotonic()
+    attempt_at = iso_now()
+    with state_lock:
+        runtime["last_sync_attempt_at"] = attempt_at
 
     if not github_enabled():
         with state_lock:
-            runtime["last_publish"] = iso_now()
+            runtime["last_publish"] = attempt_at
             runtime["last_publish_ok"] = False
             runtime["publish_error"] = "GitHub token is not configured"
+            runtime["last_sync_error"] = runtime["publish_error"]
             runtime["last_sync_duration_seconds"] = round(time.monotonic() - sync_started, 2)
-        logger.info("GitHub sync skipped (token not configured); local telemetry remains available", extra={"category": "SYNC"})
+        logger.error("GitHub sync attempt skipped • token is not configured • local sensor data remains safe", extra={"category": "SYNC"})
         return False
 
     # Acquire ownership before marking the worker active. A manual click/API
     # request must never clear the status of a sync already running in the
     # background worker.
     if not sync_lock.acquire(blocking=False):
-        logger.info("GitHub reconciliation is already running; sensor collection continues", extra={"category": "SYNC"})
+        logger.warning("GitHub sync cycle skipped • another reconciliation still owns the sync lock", extra={"category": "SYNC"})
         return False
 
     with state_lock:
         runtime["sync_in_progress"] = True
-        runtime["sync_started_at"] = iso_now()
+        runtime["sync_started_at"] = attempt_at
+
+    active_day = today().isoformat()
+    required_files: list[str] = []
+    active_summary: list[str] = []
+    for board in BOARDS:
+        path = csv_path(board, active_day)
+        try:
+            with data_lock:
+                raw = path.read_bytes() if path.is_file() else b""
+            if raw:
+                required_files.append(path.name)
+                try:
+                    active_rows = len(parse_sensor_csv(raw))
+                    active_summary.append(f"{path.name}:{active_rows} rows")
+                except ValueError as exc:
+                    active_summary.append(f"{path.name}:INVALID")
+                    logger.warning("Current-day CSV failed local validation; GitHub sync must recover it or fail closed • %s • %s", path.name, exc, extra={"category": "SYNC"})
+        except OSError as exc:
+            logger.warning("Could not inspect current-day sensor file %s: %s", path.name, exc, extra={"category": "SYNC"})
+
+    logger.info(
+        "GitHub sync cycle started • interval=%ss • Iran day=%s • current-day files=%s",
+        PUBLISH_INTERVAL, active_day, ", ".join(active_summary) if active_summary else "none yet",
+        extra={"category": "SYNC"},
+    )
 
     try:
         if deep_audit:
-            logger.info("Starting scheduled 24-hour integrity audit of the complete data store", extra={"category": "AUDIT"})
+            logger.info("Starting scheduled 24-hour integrity audit and GitHub reconciliation", extra={"category": "AUDIT"})
         snapshot = build_status_snapshot()
+        # If this marker reaches GitHub Pages, the surrounding repository
+        # transaction succeeded. It is intentionally separate from the
+        # previous completed-sync timestamp stored in sync-state.json.
+        snapshot["server"]["publish_attempt_at"] = attempt_at
+        snapshot["server"]["publish_interval_seconds"] = PUBLISH_INTERVAL
+        snapshot["server"]["poll_interval_seconds"] = POLL_INTERVAL
         try:
             _atomic_write(STATUS_FILE, json.dumps(snapshot, ensure_ascii=False, indent=2, sort_keys=True).encode("utf-8") + b"\n")
         except OSError as exc:
             logger.error("Could not write local status snapshot: %s", exc, extra={"category": "SYNC"})
+            raise
 
-        result = github_sync_engine().sync_once(deep_audit=deep_audit)
+        logger.info(
+            "Preparing repository transaction • managed files include %s current-day sensor file(s)",
+            len(required_files), extra={"category": "SYNC"},
+        )
+        result = github_sync_engine().sync_once(deep_audit=deep_audit, required_files=required_files)
         ok = bool(result.get("ok"))
+        state_payload = result.get("state") if isinstance(result.get("state"), dict) else {}
+        completed_at = iso_now()
+        actual_success_at = state_payload.get("last_success_at") if ok else None
         with state_lock:
-            runtime["last_publish"] = iso_now()
+            runtime["last_publish"] = completed_at
             runtime["last_publish_ok"] = ok
             runtime["publish_error"] = result.get("error")
+            runtime["last_sync_error"] = result.get("error")
+            if ok:
+                runtime["last_sync_success_at"] = actual_success_at or completed_at
             runtime["last_sync_result"] = {
                 "uploaded": int(result.get("uploaded", 0) or 0),
                 "downloaded": int(result.get("downloaded", 0) or 0),
                 "merged": int(result.get("merged", 0) or 0),
                 "recovered": int(result.get("recovered", 0) or 0),
-                "completed_at": iso_now(),
+                "completed_at": completed_at,
                 "baseline_reconciled": int(result.get("baseline_reconciled", 0) or 0),
                 "full_audit": bool(deep_audit),
+                "verified_required_files": list(result.get("verified_required_files") or []),
+                "published_paths": list(result.get("published_paths") or []),
             }
             if deep_audit:
                 runtime["last_full_audit_at"] = result.get("last_full_audit_at") or runtime.get("last_full_audit_at")
         if ok:
             logger.info(
-                "GitHub reconciliation completed • upload=%s download=%s merge=%s repair=%s baseline=%s • duration=%.1fs%s",
+                "GitHub sync SUCCESS • upload=%s download=%s merge=%s repair=%s • verified today=%s • commit=%s • duration=%.1fs%s",
                 result.get("uploaded", 0), result.get("downloaded", 0),
                 result.get("merged", 0), result.get("recovered", 0),
-                result.get("baseline_reconciled", 0), time.monotonic() - sync_started,
+                ", ".join(result.get("verified_required_files") or []) or "no current-day CSV available yet",
+                str(result.get("commit_sha") or "no changes")[:12], time.monotonic() - sync_started,
                 " • full audit passed" if deep_audit else "",
                 extra={"category": "AUDIT" if deep_audit else "SYNC"},
             )
         else:
-            logger.warning("GitHub reconciliation did not complete successfully: %s", result.get("error", "unknown error"), extra={"category": "AUDIT" if deep_audit else "SYNC"})
+            logger.error("GitHub sync FAILED • %s", result.get("error", "unknown error"), extra={"category": "AUDIT" if deep_audit else "SYNC"})
         return ok
     except Exception as exc:
         with state_lock:
             runtime["last_publish"] = iso_now()
             runtime["last_publish_ok"] = False
             runtime["publish_error"] = str(exc)
-        logger.exception("Unexpected GitHub reconciliation error", extra={"category": "SYNC"})
+            runtime["last_sync_error"] = str(exc)
+        logger.exception("GitHub sync cycle crashed • %s", exc, extra={"category": "SYNC"})
         return False
     finally:
         with state_lock:
@@ -906,7 +1018,7 @@ def _market_source_headers(source_url: str) -> dict[str, str]:
         "Accept": "application/vnd.github.raw+json" if is_api else "application/json",
         "Cache-Control": "no-cache",
         "Accept-Encoding": "identity",
-        "User-Agent": "PySmartHome-PC/4.4.0 market-proxy",
+        "User-Agent": "PySmartHome-PC/4.5.1 market-proxy",
         "Connection": "close",
     }
     if is_api and GITHUB_TOKEN:
@@ -1027,16 +1139,16 @@ def market_worker_loop() -> None:
     Failure backoff is intentionally not shorter than the normal cadence: repeated
     provider failures must never cause a burst of requests or trigger rate limits.
     """
-    while True:
+    while not worker_stop_event.is_set():
         started = time.monotonic()
         refresh_market_snapshot_once()
         elapsed = time.monotonic() - started
-        time.sleep(max(1.0, MARKET_REFRESH_SECONDS - elapsed))
+        worker_stop_event.wait(max(1.0, MARKET_REFRESH_SECONDS - elapsed))
 
 
 # ---------------------------- background workers ----------------------------
 def sensor_worker_loop() -> None:
-    """Poll hardware on a strict five-second cadence, independent of GitHub."""
+    """Poll hardware on a strict ten-second cadence, independent of GitHub."""
     next_tick = time.monotonic()
     while not worker_stop_event.is_set():
         try:
@@ -1066,9 +1178,19 @@ def _utc_epoch(value: Any) -> float | None:
 
 def sync_worker_loop() -> None:
     """Run GitHub reconciliation on a five-minute start-to-start cadence."""
+    # Allow the sensor collector to create today's CSV before the first cloud transaction.
+    initial_delay = min(20.0, POLL_INTERVAL * 2)
+    logger.info("GitHub sync scheduler armed • first attempt in %.0fs", initial_delay, extra={"category": "SYNC"})
+    if worker_stop_event.wait(initial_delay):
+        return
     while not worker_stop_event.is_set():
         cycle_started = time.monotonic()
-        ok = publish_to_github_once()
+        try:
+            ok = publish_to_github_once()
+        except Exception as exc:
+            # A preflight exception must never silently kill this daemon worker.
+            logger.exception("GitHub sync worker recovered from an unexpected exception • %s", exc, extra={"category": "SYNC"})
+            ok = False
 
         retry_delay = PUBLISH_INTERVAL
         if not ok and github_enabled():
@@ -1259,22 +1381,71 @@ def root():
 
 @app.get("/api/market")
 def api_market():
-    """Serve the tiny validated market file to ESP32 nodes over local HTTP."""
+    """Serve the validated market cache and log every ESP32 fetch attempt."""
+    user_agent = request.headers.get("User-Agent", "")
+    is_sensor_request = "ESP32-market-client" in user_agent
+    client_ip = request.remote_addr or "unknown"
+    client_label = "ESP32 node"
+    if is_sensor_request:
+        for board, config in BOARDS.items():
+            try:
+                configured_ip = urlparse(config["url"]).hostname
+            except (TypeError, ValueError):
+                configured_ip = None
+            if configured_ip and configured_ip == client_ip:
+                client_label = config["name"]
+                break
+        with state_lock:
+            runtime["market_sensor_requests"] = int(runtime.get("market_sensor_requests", 0)) + 1
+            runtime["market_sensor_last_request_at"] = iso_now()
+            runtime["market_sensor_last_client"] = client_label
+
     with market_lock:
         snapshot = dict(market_snapshot) if market_snapshot is not None else None
         fetched_at = market_snapshot_fetched_at
         error = market_snapshot_error
     if snapshot is None:
-        return jsonify({"ok": False, "error": "market_snapshot_not_ready", "detail": error}), 503
+        if is_sensor_request:
+            with state_lock:
+                runtime["market_sensor_failures"] = int(runtime.get("market_sensor_failures", 0)) + 1
+            logger.warning(
+                "Market snapshot unavailable to %s • client=%s • HTTP 503 • detail=%s",
+                client_label, client_ip, error, extra={"category": "MARKET"},
+            )
+        unavailable = jsonify({"ok": False, "error": "market_snapshot_not_ready", "detail": error})
+        unavailable.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+        return unavailable, 503
+
     snapshot_age = max(0, int(time.time() - fetched_at))
     try:
         generated_at = dt.datetime.fromisoformat(snapshot["updated_at"].replace("Z", "+00:00"))
-        source_age = max(0, int((dt.datetime.now(dt.timezone.utc) - generated_at.astimezone(dt.timezone.utc)).total_seconds()))
+        source_age = int((dt.datetime.now(dt.timezone.utc) - generated_at.astimezone(dt.timezone.utc)).total_seconds())
+        if source_age < -60:
+            raise ValueError("market source timestamp is in the future")
+        source_age = max(0, source_age)
     except (KeyError, TypeError, ValueError):
         source_age = MARKET_MAX_AGE_SECONDS + 1
     if source_age > MARKET_MAX_AGE_SECONDS:
         snapshot["usd_stale"] = True
         snapshot["gold_stale"] = True
+
+    if is_sensor_request:
+        is_stale = bool(snapshot.get("usd_stale", True) or snapshot.get("gold_stale", True))
+        with state_lock:
+            runtime["market_sensor_successes"] = int(runtime.get("market_sensor_successes", 0)) + 1
+            if is_stale:
+                runtime["market_sensor_stale_responses"] = int(runtime.get("market_sensor_stale_responses", 0)) + 1
+            else:
+                runtime["market_sensor_last_success_at"] = iso_now()
+        log_method = logger.warning if is_stale else logger.info
+        log_method(
+            "Market snapshot %s to %s • client=%s • proxy-age=%ss • source-age=%ss • USD-stale=%s • Gold-stale=%s",
+            "served STALE data" if is_stale else "served fresh data",
+            client_label, client_ip, snapshot_age, source_age,
+            snapshot.get("usd_stale", True), snapshot.get("gold_stale", True),
+            extra={"category": "MARKET"},
+        )
+
     response = jsonify(snapshot)
     response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
     response.headers["X-Market-Source-Age"] = str(source_age)
@@ -1292,7 +1463,7 @@ def api_health():
     return jsonify({
         "ok": True,
         "service": "PySmartHome-PC",
-        "version": "4.4.0",
+        "version": "4.5.1",
         "schema_version": 6,
         "time": iso_now(),
         "timezone": "Asia/Tehran",
@@ -1340,7 +1511,7 @@ def api_diagnostics():
             market_error = market_snapshot_error
             market_source = market_snapshot_source
         return jsonify({
-            "version": "4.4.0",
+            "version": "4.5.1",
             "generated_at": iso_now(),
             "uptime_seconds": max(0, int(time.time() - runtime["started_at"])),
             "poll_cycles": runtime["poll_cycles"],
@@ -1348,12 +1519,22 @@ def api_diagnostics():
             "last_publish": runtime["last_publish"],
             "publish_ok": runtime["last_publish_ok"],
             "publish_error": runtime["publish_error"],
+            "last_sync_attempt_at": runtime.get("last_sync_attempt_at"),
+            "last_sync_success_at": runtime.get("last_sync_success_at") or sync_status.get("last_success_at"),
+            "last_sync_error": runtime.get("last_sync_error") or sync_status.get("last_error"),
             "market_proxy_ready": market_ready,
             "market_proxy_age_seconds": market_age,
             "market_proxy_error": market_error,
             "market_proxy_source": market_source,
             "market_source_count": len(MARKET_SOURCE_URLS),
             "market_cache_persisted": MARKET_CACHE_FILE.is_file(),
+            "market_sensor_requests": runtime.get("market_sensor_requests", 0),
+            "market_sensor_successes": runtime.get("market_sensor_successes", 0),
+            "market_sensor_failures": runtime.get("market_sensor_failures", 0),
+            "market_sensor_stale_responses": runtime.get("market_sensor_stale_responses", 0),
+            "market_sensor_last_request_at": runtime.get("market_sensor_last_request_at"),
+            "market_sensor_last_success_at": runtime.get("market_sensor_last_success_at"),
+            "market_sensor_last_client": runtime.get("market_sensor_last_client"),
             "market_refresh_seconds": MARKET_REFRESH_SECONDS,
             "market_last_attempt_at": (
                 dt.datetime.fromtimestamp(market_last_attempt_at, IRAN_TZ).isoformat()
@@ -1424,6 +1605,9 @@ def api_dashboard():
                 "last_publish": runtime["last_publish"],
                 "publish_ok": runtime["last_publish_ok"],
                 "publish_error": runtime["publish_error"],
+                "last_sync_attempt_at": runtime.get("last_sync_attempt_at"),
+                "last_sync_success_at": runtime.get("last_sync_success_at"),
+                "last_sync_error": runtime.get("last_sync_error"),
                 "poll_cycles": runtime["poll_cycles"],
                 "sync_in_progress": runtime.get("sync_in_progress", False),
                 "sync_started_at": runtime.get("sync_started_at"),
@@ -1670,5 +1854,5 @@ if __name__ == "__main__":
     if HOST not in {"0.0.0.0", "::"}:
         logger.warning("Market LAN access is disabled • set PYSMART_HOME_LAN_ACCESS=1 and restart", extra={"category": "MARKET"})
     logger.info("Outage reference: today 13:00–15:00 • Friday skipped", extra={"category": "OUTAGE"})
-    logger.info("Runtime cadence: sensors=5s • GitHub sync=5m • full data audit=24h", extra={"category": "SYS"})
+    logger.info("Runtime cadence: sensors=10s • GitHub sync=5m • full data audit=24h", extra={"category": "SYS"})
     run_http_server()
