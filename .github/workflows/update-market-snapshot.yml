@@ -5,6 +5,10 @@ on:
   repository_dispatch:
     types: [arzpulse_prices_updated]
 
+  # Safety-net refresh when a repository_dispatch event is missed.
+  schedule:
+    - cron: '*/15 * * * *'
+
   # Manual recovery / forced refresh.
   workflow_dispatch:
 
