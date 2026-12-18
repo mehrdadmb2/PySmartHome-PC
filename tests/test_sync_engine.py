@@ -17,6 +17,17 @@ class FakeResponse:
         return self._payload
 
 
+class RejectingGitHub:
+    def __init__(self, status_code=401, message="Bad credentials"):
+        self.status_code = status_code
+        self.message = message
+        self.calls = 0
+
+    def request(self, method, url, headers=None, json=None, timeout=None):
+        self.calls += 1
+        return FakeResponse(self.status_code, {"message": self.message}, headers={"X-RateLimit-Remaining": "10"})
+
+
 class FakeGitHub:
     def __init__(self, files=None):
         self.files = dict(files or {})
@@ -222,3 +233,50 @@ def test_sync_canonicalizes_recoverable_nul_corruption(tmp_path):
     assert b"\x00" not in clean
     assert parse_sensor_csv(clean) == [{"time": "12:00:00", "temperature": 23.5, "humidity": 40.0}]
     assert fake.current_files()[name] == clean
+
+
+def test_invalid_token_is_classified_and_not_retried_until_credential_changes(tmp_path):
+    local = b"time,temperature,humidity\n12:00:00,23,40\n"
+    (tmp_path / "esp32_1_2026-12-18.csv").write_bytes(local)
+    rejecting = RejectingGitHub(401, "Bad credentials")
+    engine = GitHubSyncEngine(tmp_path, "test", "repo", "main", "invalid-token", session=rejecting, timeout=3)
+
+    first = engine.sync_once()
+    assert first["ok"] is False
+    assert first["auth_required"] is True
+    assert first["error_kind"] == "authentication"
+    assert engine.status()["auth_required"] is True
+    assert engine.status()["auth_http_status"] == 401
+    assert rejecting.calls == 1
+    assert (tmp_path / "esp32_1_2026-12-18.csv").read_bytes() == local
+
+    second = engine.sync_once()
+    assert second["auth_required"] is True
+    assert rejecting.calls == 1  # no repeated 401 storm
+
+    engine.token = "rotated-valid-token"
+    engine.session = FakeGitHub({})
+    recovered = engine.sync_once()
+    assert recovered["ok"] is True
+    assert engine.status()["auth_required"] is False
+
+
+def test_github_403_is_reported_as_missing_repository_permissions(tmp_path):
+    rejecting = RejectingGitHub(403, "Resource not accessible by personal access token")
+    engine = GitHubSyncEngine(tmp_path, "test", "repo", "main", "valid-but-limited", session=rejecting, timeout=3)
+    result = engine.sync_once()
+    assert result["ok"] is False
+    assert result["error_kind"] == "permissions"
+    assert result["auth_required"] is True
+    assert result["state"]["auth_http_status"] == 403
+    assert "Contents: Read and write" in result["error"]
+
+
+def test_github_403_bad_credentials_is_authentication_not_permissions(tmp_path):
+    rejecting = RejectingGitHub(403, "Bad credentials")
+    engine = GitHubSyncEngine(tmp_path, "test", "repo", "main", "invalid-token", session=rejecting, timeout=3)
+    result = engine.sync_once()
+    assert result["ok"] is False
+    assert result["error_kind"] == "authentication"
+    assert result["auth_required"] is True
+    assert result["state"]["auth_http_status"] == 403

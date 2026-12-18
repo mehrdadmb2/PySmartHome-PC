@@ -1,3 +1,11 @@
+## Version 4.2.1 — GitHub credential diagnostics and CI fixes
+
+- Classifies GitHub 401 authentication and 403 permission failures separately; the dashboard now explains the corrective action and the worker pauses repeated auth retries while sensor polling continues.
+- Exposes the non-secret credential source (`process environment`, project `.env`, or `config.txt`) to help identify environment-variable overrides.
+- Fixes market test fixtures that incorrectly assumed a November 24 timestamp was still fresh in December, while adding an explicit stale-data regression test.
+- Tightens touch target sizes, keyboard focus feedback, and compositor-friendly UI transitions using the supplied UI/UX and animation skill references.
+- Removes the local `config.txt` from the distributable package.
+
 # PySmartHome-PC — Release and Migration Notes
 
 ## Version 4.2.0 — Two-way data reconciliation and weather UI

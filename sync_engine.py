@@ -47,6 +47,18 @@ class GitHubRefConflict(GitHubSyncError):
     pass
 
 
+class GitHubAuthenticationError(GitHubSyncError):
+    """The configured token was rejected; retrying it cannot fix the problem."""
+
+    def __init__(self, message: str, status_code: int = 401) -> None:
+        super().__init__(message)
+        self.status_code = int(status_code)
+
+
+class GitHubPermissionError(GitHubSyncError):
+    """The token is authenticated but lacks permission for this operation."""
+
+
 class GitHubSyncEngine:
     def __init__(
         self,
@@ -83,7 +95,7 @@ class GitHubSyncEngine:
             "Accept": "application/vnd.github+json",
             "Authorization": f"Bearer {self.token}",
             "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "PySmartHome-PC/4.2",
+            "User-Agent": "PySmartHome-PC/4.2.1",
         }
 
     def _request(
@@ -106,6 +118,16 @@ class GitHubSyncEngine:
                 )
                 if response.status_code in accepted:
                     return response
+                if response.status_code == 401:
+                    try:
+                        detail = response.json().get("message", "Bad credentials")
+                    except Exception:
+                        detail = "Bad credentials"
+                    raise GitHubAuthenticationError(
+                        "GitHub rejected the configured token (HTTP 401: "
+                        f"{detail}). Replace PYSMART_GITHUB_TOKEN in .env or config.txt "
+                        "with a valid token, then restart PySmartHome-PC."
+                    )
                 if response.status_code in (408, 425, 429) or response.status_code >= 500:
                     retry_after = response.headers.get("Retry-After")
                     try:
@@ -118,7 +140,13 @@ class GitHubSyncEngine:
                         continue
                 if response.status_code in (409, 422) and method.upper() == "PATCH" and "/git/refs/" in endpoint:
                     raise GitHubRefConflict("GitHub branch changed during sync; retrying against latest head")
-                # A 403 caused by rate limiting is not the same as a permissions failure.
+                # A 403 may mean a rate limit, a temporary authentication
+                # lockout after repeated invalid credentials, or real permissions.
+                try:
+                    detail = response.json().get("message", "")
+                except Exception:
+                    detail = ""
+                detail_lower = str(detail).lower()
                 if response.status_code == 403 and response.headers.get("X-RateLimit-Remaining") == "0":
                     reset = response.headers.get("X-RateLimit-Reset")
                     try:
@@ -126,10 +154,21 @@ class GitHubSyncEngine:
                     except ValueError:
                         wait_seconds = 60
                     raise GitHubSyncError(f"GitHub API rate limit reached; retry after approximately {wait_seconds}s")
-                try:
-                    detail = response.json().get("message", "")
-                except Exception:
-                    detail = ""
+                if response.status_code == 403 and ("rate limit" in detail_lower or "secondary rate" in detail_lower or "abuse detection" in detail_lower):
+                    raise GitHubSyncError(f"GitHub API is temporarily rate-limiting requests: {str(detail)[:220]}")
+                if response.status_code == 403 and ("bad credentials" in detail_lower or "invalid token" in detail_lower or "authentication failed" in detail_lower):
+                    raise GitHubAuthenticationError(
+                        "GitHub temporarily rejected authentication (HTTP 403). Replace the token if it was revoked or expired; "
+                        "then restart PySmartHome-PC. GitHub may temporarily block authentication after repeated invalid-token requests.",
+                        status_code=403,
+                    )
+                if response.status_code == 403:
+                    raise GitHubPermissionError(
+                        "GitHub authenticated the request but denied access (HTTP 403). "
+                        "Check that the token is limited to the correct repository and has "
+                        "Contents: Read and write permission."
+                        f"{(' GitHub: ' + str(detail)) if detail else ''}"
+                    )
                 raise GitHubSyncError(f"GitHub HTTP {response.status_code} for {method} {endpoint}{': ' + str(detail) if detail else ''}")
             except GitHubRefConflict:
                 raise
@@ -416,11 +455,19 @@ class GitHubSyncEngine:
         })
         return commit_sha
 
+    def _token_fingerprint(self) -> str | None:
+        if not self.token:
+            return None
+        # A short one-way fingerprint detects credential rotation without
+        # persisting or exposing the credential itself.
+        return hashlib.sha256(self.token.encode("utf-8")).hexdigest()[:16]
+
     def _load_state(self) -> dict[str, Any]:
         defaults: dict[str, Any] = {
             "last_attempt_at": None,
             "last_success_at": None,
             "last_error": None,
+            "last_error_kind": None,
             "consecutive_failures": 0,
             "uploaded": 0,
             "downloaded": 0,
@@ -431,6 +478,10 @@ class GitHubSyncEngine:
             "pending_local": None,
             "pending_known": False,
             "last_commit": None,
+            "auth_required": False,
+            "auth_error_kind": None,
+            "auth_http_status": None,
+            "auth_token_fingerprint": None,
         }
         try:
             value = json.loads(self.state_path.read_text(encoding="utf-8"))
@@ -454,9 +505,34 @@ class GitHubSyncEngine:
 
     def sync_once(self) -> dict[str, Any]:
         state = self._load_state()
+        fingerprint = self._token_fingerprint()
+        counts = {"uploaded": 0, "downloaded": 0, "merged": 0, "recovered": 0}
+
+        # A rejected credential is a configuration problem, not a transient
+        # outage. Avoid hammering the GitHub API with the same invalid token.
+        # Restarting after token rotation changes this fingerprint and
+        # automatically re-enables synchronization.
+        if state.get("auth_required") and state.get("auth_token_fingerprint") == fingerprint and fingerprint:
+            return {
+                "ok": False,
+                "error": state.get("last_error") or "GitHub credentials must be updated",
+                "auth_required": True,
+                "error_kind": state.get("auth_error_kind") or "authentication",
+                "auth_http_status": state.get("auth_http_status"),
+                "state": state,
+                **counts,
+            }
+        if state.get("auth_required"):
+            state.update({
+                "auth_required": False,
+                "auth_error_kind": None,
+                "auth_http_status": None,
+                "auth_token_fingerprint": None,
+            })
+
         state["last_attempt_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         state["last_error"] = None
-        counts = {"uploaded": 0, "downloaded": 0, "merged": 0, "recovered": 0}
+        state["last_error_kind"] = None
         try:
             if not self.token:
                 raise GitHubSyncError("GitHub token is not configured")
@@ -552,6 +628,11 @@ class GitHubSyncEngine:
             state.update({
                 "last_success_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 "last_error": None,
+                "last_error_kind": None,
+                "auth_required": False,
+                "auth_error_kind": None,
+                "auth_http_status": None,
+                "auth_token_fingerprint": None,
                 "consecutive_failures": 0,
                 **counts,
                 "remote_files": len(remote_tree),
@@ -564,8 +645,39 @@ class GitHubSyncEngine:
             # queue is durable even if the process exits immediately afterwards.
             self._save_state(state)
             return {"ok": True, "committed": committed, **counts, "state": state}
+        except (GitHubAuthenticationError, GitHubPermissionError) as exc:
+            state["last_error"] = str(exc)
+            state["last_error_kind"] = "authentication" if isinstance(exc, GitHubAuthenticationError) else "permissions"
+            state["auth_required"] = True
+            state["auth_error_kind"] = state["last_error_kind"]
+            state["auth_http_status"] = getattr(exc, "status_code", 403 if isinstance(exc, GitHubPermissionError) else 401)
+            state["auth_token_fingerprint"] = fingerprint
+            state["consecutive_failures"] = int(state.get("consecutive_failures", 0)) + 1
+            try:
+                pending_local, _ = self._read_local_files()
+                state["local_files"] = len(pending_local)
+                state["pending_local"] = None
+                state["pending_known"] = False
+            except Exception:
+                pass
+            self._save_state(state)
+            self.logger.error("GitHub sync requires credential action: %s", exc)
+            return {
+                "ok": False,
+                "error": str(exc),
+                "auth_required": True,
+                "error_kind": state["last_error_kind"],
+                "auth_http_status": state["auth_http_status"],
+                "state": state,
+                **counts,
+            }
         except Exception as exc:
             state["last_error"] = str(exc)
+            state["last_error_kind"] = "network_or_sync"
+            state["auth_required"] = False
+            state["auth_error_kind"] = None
+            state["auth_http_status"] = None
+            state["auth_token_fingerprint"] = None
             state["consecutive_failures"] = int(state.get("consecutive_failures", 0)) + 1
             try:
                 pending_local, _ = self._read_local_files()

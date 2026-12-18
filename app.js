@@ -622,9 +622,11 @@
     const button = $('sync-now-btn');
     if (!badge) return;
 
+    const syncPanel = $('sync-overview');
     if (state.mode !== 'local') {
       badge.textContent = 'PUBLIC MIRROR';
       badge.dataset.state = 'public';
+      if (syncPanel) syncPanel.dataset.state = 'public';
       setText('sync-last-success', '--');
       setText('sync-files-count', '--');
       setText('sync-pending-count', '--');
@@ -641,20 +643,27 @@
     const pending = Number(data.pending_local) || 0;
     const pendingKnown = data.pending_known === true;
     const hasError = Boolean(data.last_error);
-    const stateName = !enabled ? 'local' : hasError ? 'retrying' : pending > 0 ? 'pending' : 'protected';
-    const labels = { local: 'LOCAL ONLY', retrying: 'RETRYING', pending: 'PENDING', protected: 'PROTECTED' };
+    const authRequired = Boolean(data.auth_required);
+    const authKind = data.auth_error_kind || data.last_error_kind || 'authentication';
+    const authHttpStatus = Number(data.auth_http_status) || (authKind === 'permissions' ? 403 : 401);
+    const stateName = !enabled ? 'local' : authRequired ? (authKind === 'permissions' ? 'permissions' : 'auth') : hasError ? 'retrying' : pending > 0 ? 'pending' : 'protected';
+    const labels = { local: 'LOCAL ONLY', auth: 'TOKEN INVALID', permissions: 'PERMISSION', retrying: 'RETRYING', pending: 'PENDING', protected: 'PROTECTED' };
     badge.textContent = labels[stateName];
     badge.dataset.state = stateName;
+    if (syncPanel) syncPanel.dataset.state = stateName;
 
     const lastSuccess = data.last_success_at ? new Date(data.last_success_at) : null;
     setText('sync-last-success', lastSuccess && !Number.isNaN(lastSuccess.getTime()) ? formatRelative(lastSuccess.toISOString()) : 'Not yet');
     setText('sync-files-count', formatNumber(data.local_files ?? data.remote_files ?? 0));
     setText('sync-pending-count', enabled ? (pendingKnown ? formatNumber(pending) : 'Unverified') : '—');
-    setText('sync-retry-state', !enabled ? 'Token needed' : hasError ? `${formatNumber(failures)} failure(s)` : 'Automatic');
+    setText('sync-retry-state', !enabled ? 'Token needed' : authRequired ? 'Restart required' : hasError ? `${formatNumber(failures)} failure(s)` : 'Automatic');
 
     let detail = '';
     if (!enabled) {
-      detail = 'GitHub sync is disabled because no valid token is configured. Local sensor collection continues normally; configure PYSMART_GITHUB_TOKEN or config.txt to enable recovery and cloud backup.';
+      detail = 'GitHub sync is disabled because no valid token is configured. Local sensor collection continues normally; configure PYSMART_GITHUB_TOKEN in .env or config.txt to enable recovery and cloud backup.';
+    } else if (authRequired) {
+      const permissionText = authKind === 'permissions' ? `GitHub denied repository access (HTTP ${authHttpStatus}). Check that the token targets mehrdadmb2/PySmartHome-PC and has Contents: Read and write permission.` : `GitHub rejected authentication (HTTP ${authHttpStatus}). The token is expired, revoked, incorrect, or temporarily blocked after repeated failed authentication attempts.`;
+      detail = `${permissionText} Current source: ${data.credential_source || 'unknown'}. Update PYSMART_GITHUB_TOKEN in the project .env (or token in config.txt), then fully restart the local server. Sync is paused to avoid repeated 401 requests; local sensor polling and saved data continue normally.`;
     } else if (hasError) {
       detail = `Last sync error: ${data.last_error}. Local files are retained and automatic retry is active; the exact pending count is unverified until GitHub responds. Sensor polling is not blocked.`;
     } else if (data.last_success_at) {
@@ -665,8 +674,9 @@
     setText('sync-detail-line', detail);
     if (button) {
       button.hidden = false;
-      button.disabled = !enabled || state.syncBusy;
-      button.innerHTML = state.syncBusy ? '<span aria-hidden="true">◌</span> Reconciling…' : '<span aria-hidden="true">↻</span> Reconcile now';
+      button.disabled = !enabled || authRequired || state.syncBusy;
+      button.title = authRequired ? 'Update the GitHub token and restart the local server first.' : '';
+      button.innerHTML = state.syncBusy ? '<span aria-hidden="true">◌</span> Reconciling…' : authRequired ? '<span aria-hidden="true">!</span> Update token & restart' : '<span aria-hidden="true">↻</span> Reconcile now';
     }
   }
 

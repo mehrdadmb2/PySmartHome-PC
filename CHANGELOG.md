@@ -1,3 +1,9 @@
+## 4.2.1 - 2026-12-18
+
+- GitHub authentication failures (401/403) are now classified separately, shown clearly in the dashboard, and paused until credentials are rotated; sensor polling continues.
+- Market freshness tests now use current timestamps and retain explicit coverage that stale source data is marked stale.
+- UI touch targets and focus states are more accessible; transitions prioritize compositor-friendly properties and respect reduced-motion preferences.
+
 ## 4.2.0 - 2026-12-18
 
 ### Added

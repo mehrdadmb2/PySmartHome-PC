@@ -2,7 +2,7 @@
 
 ## Supported deployment model
 
-PySmartHome-PC is designed for local use or a trusted private LAN, not direct exposure to the public internet. Version 4.2.0 retains LAN binding by default for the ESP32 hardware profile. This binds Flask to all available interfaces; it does not itself create a router port-forward. Run `tools/enable_lan_firewall.ps1` as Administrator to restrict inbound TCP 5000 to the Windows Private profile and `LocalSubnet`. Set `PYSMART_HOME_LAN_ACCESS=0` to restore loopback-only operation.
+PySmartHome-PC is designed for local use or a trusted private LAN, not direct exposure to the public internet. Version 4.2.1 retains LAN binding by default for the ESP32 hardware profile. This binds Flask to all available interfaces; it does not itself create a router port-forward. Run `tools/enable_lan_firewall.ps1` as Administrator to restrict inbound TCP 5000 to the Windows Private profile and `LocalSubnet`. Set `PYSMART_HOME_LAN_ACCESS=0` to restore loopback-only operation.
 
 The ESP32 HTTP endpoints are unauthenticated. Do not port-forward them or the Python server to the internet.
 

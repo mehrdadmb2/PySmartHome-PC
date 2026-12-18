@@ -40,6 +40,7 @@ BASE_DIR = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).r
 ASSET_DIR = Path(getattr(sys, "_MEIPASS", BASE_DIR)).resolve()
 DATA_DIR = BASE_DIR / "data"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
+LOADED_ENV_KEYS: set[str] = set()
 
 
 def load_local_env(path: Path) -> None:
@@ -55,8 +56,9 @@ def load_local_env(path: Path) -> None:
         key, value = line.split("=", 1)
         key = key.strip()
         value = value.strip().strip('"').strip("'")
-        if key and key.replace("_", "").isalnum():
-            os.environ.setdefault(key, value)
+        if key and key.replace("_", "").isalnum() and key not in os.environ:
+            os.environ[key] = value
+            LOADED_ENV_KEYS.add(key)
 
 
 def looks_like_placeholder_secret(value: str) -> bool:
@@ -179,9 +181,17 @@ ESP32_S3_URL = os.getenv("PYSMART_ESP32_S3_URL", "http://192.168.1.115/api/statu
 GITHUB_USER = os.getenv("PYSMART_GITHUB_USER", "mehrdadmb2")
 GITHUB_REPO = os.getenv("PYSMART_GITHUB_REPO", "PySmartHome-PC")
 GITHUB_BRANCH = os.getenv("PYSMART_GITHUB_BRANCH", "main")
-GITHUB_TOKEN = os.getenv("PYSMART_GITHUB_TOKEN", "").strip() or local_config_value("token")
-if looks_like_placeholder_secret(GITHUB_TOKEN):
+_env_github_token = os.getenv("PYSMART_GITHUB_TOKEN", "").strip()
+_config_github_token = local_config_value("token") if looks_like_placeholder_secret(_env_github_token) else ""
+if not looks_like_placeholder_secret(_env_github_token):
+    GITHUB_TOKEN = _env_github_token
+    GITHUB_TOKEN_SOURCE = "project .env" if "PYSMART_GITHUB_TOKEN" in LOADED_ENV_KEYS else "process environment"
+elif not looks_like_placeholder_secret(_config_github_token):
+    GITHUB_TOKEN = _config_github_token
+    GITHUB_TOKEN_SOURCE = "config.txt"
+else:
     GITHUB_TOKEN = ""
+    GITHUB_TOKEN_SOURCE = "not configured"
 
 BOARDS = {
     "esp32_1": {"name": "Room 1 • Hub", "short": "Room 1", "url": ESP32_HUB_URL},
@@ -500,7 +510,7 @@ session = requests.Session()
 # Keep GitHub publishing on its own HTTP session so concurrent market/sensor
 # requests cannot share mutable session state with the reconciliation engine.
 github_session = requests.Session()
-session.headers.update({"User-Agent": "PySmartHome-PC/4.2.0"})
+session.headers.update({"User-Agent": "PySmartHome-PC/4.2.1"})
 
 
 def normalize_sensor_payload(payload: Any) -> tuple[float, float]:
@@ -592,6 +602,8 @@ def github_sync_status() -> dict[str, Any]:
         "branch": GITHUB_BRANCH,
         "strategy": "two-way-merge + SHA-256 manifest + atomic Git commit",
         "interval_seconds": PUBLISH_INTERVAL,
+        "credentials_configured": github_enabled(),
+        "credential_source": GITHUB_TOKEN_SOURCE,
     })
     return status
 
@@ -796,7 +808,7 @@ def _market_source_headers(source_url: str) -> dict[str, str]:
         "Accept": "application/vnd.github.raw+json" if is_api else "application/json",
         "Cache-Control": "no-cache",
         "Accept-Encoding": "identity",
-        "User-Agent": "PySmartHome-PC/4.2.0 market-proxy",
+        "User-Agent": "PySmartHome-PC/4.2.1 market-proxy",
         "Connection": "close",
     }
     if is_api and GITHUB_TOKEN:
@@ -937,9 +949,19 @@ def worker_loop() -> None:
             if ok or not github_enabled():
                 retry_delay = PUBLISH_INTERVAL
             else:
-                failures = int(github_sync_status().get("consecutive_failures", 1) or 1)
-                retry_delay = min(900, max(15, 15 * (2 ** min(failures - 1, 6))))
-                logger.warning("GitHub sync retry scheduled in %ss; sensor polling continues", retry_delay, extra={"category": "SYNC"})
+                sync_state = github_sync_status()
+                if sync_state.get("auth_required"):
+                    # A rejected credential cannot be repaired by network retries.
+                    # Keep sampling sensors, but avoid repeated 401s until restart.
+                    retry_delay = 6 * 60 * 60
+                    logger.error(
+                        "GitHub sync paused: credential rejected; replace PYSMART_GITHUB_TOKEN and restart • sensor polling continues",
+                        extra={"category": "SYNC"},
+                    )
+                else:
+                    failures = int(sync_state.get("consecutive_failures", 1) or 1)
+                    retry_delay = min(900, max(15, 15 * (2 ** min(failures - 1, 6))))
+                    logger.warning("GitHub sync retry scheduled in %ss; sensor polling continues", retry_delay, extra={"category": "SYNC"})
             next_publish = started + retry_delay
         elapsed = time.time() - started
         time.sleep(max(0.5, POLL_INTERVAL - elapsed))
@@ -1091,7 +1113,7 @@ def api_health():
     return jsonify({
         "ok": True,
         "service": "PySmartHome-PC",
-        "version": "4.2.0",
+        "version": "4.2.1",
         "schema_version": 5,
         "time": iso_now(),
         "timezone": "Asia/Tehran",
@@ -1123,7 +1145,7 @@ def api_diagnostics():
             market_error = market_snapshot_error
             market_source = market_snapshot_source
         return jsonify({
-            "version": "4.2.0",
+            "version": "4.2.1",
             "generated_at": iso_now(),
             "uptime_seconds": max(0, int(time.time() - runtime["started_at"])),
             "poll_cycles": runtime["poll_cycles"],
@@ -1393,7 +1415,12 @@ if __name__ == "__main__":
     logger.info("Room 1 endpoint: %s", ESP32_HUB_URL, extra={"category": "CFG"})
     logger.info("Room 2 endpoint: %s", ESP32_S3_URL, extra={"category": "CFG"})
     logger.info("Iran time zone: Asia/Tehran (UTC+03:30)", extra={"category": "TIME"})
-    logger.info("GitHub sync: %s", "enabled" if github_enabled() else "disabled", extra={"category": "SYNC"})
+    logger.info(
+        "GitHub sync credentials: %s • source=%s",
+        "configured" if github_enabled() else "not configured",
+        GITHUB_TOKEN_SOURCE,
+        extra={"category": "SYNC"},
+    )
     logger.info("Network exposure: %s", "LAN bind enabled • run tools/enable_lan_firewall.ps1 as Administrator" if HOST in {"0.0.0.0", "::"} else "loopback-only", extra={"category": "SEC"})
     if HOST not in {"0.0.0.0", "::"}:
         logger.warning("Market LAN access is disabled • set PYSMART_HOME_LAN_ACCESS=1 and restart", extra={"category": "MARKET"})

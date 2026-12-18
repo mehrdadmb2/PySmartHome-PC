@@ -20,7 +20,7 @@ def test_health_has_version_and_timezone(client):
     data = response.get_json()
     assert data["ok"] is True
     assert data["timezone"] == "Asia/Tehran"
-    assert data["version"] == "4.2.0"
+    assert data["version"] == "4.2.1"
 
 
 def test_sensor_payload_accepts_supported_firmware_keys():
@@ -147,7 +147,7 @@ def test_market_normalizer_accepts_arzpulse_latest_and_converts_irr_to_toman(mon
     source = {
         "dollarPrice": 2_900_000,
         "gold18K": 249_000_000,
-        "timestamp": "2026-11-24T12:00:00Z",
+        "timestamp": server.dt.datetime.now(server.dt.timezone.utc).isoformat().replace("+00:00", "Z"),
         "derivedStale": {"dollar": False, "gold18K": False},
     }
     result = server._normalize_market_document(source)
@@ -155,6 +155,20 @@ def test_market_normalizer_accepts_arzpulse_latest_and_converts_irr_to_toman(mon
     assert result["gold18k_toman"] == 24_900_000
     assert result["usd_stale"] is False
     assert result["gold_stale"] is False
+
+
+def test_market_normalizer_marks_old_arzpulse_source_as_stale(monkeypatch):
+    monkeypatch.setattr(server, "MARKET_MAX_AGE_SECONDS", 900)
+    old_time = server.dt.datetime.now(server.dt.timezone.utc) - server.dt.timedelta(minutes=20)
+    source = {
+        "dollarPrice": 2_900_000,
+        "gold18K": 249_000_000,
+        "timestamp": old_time.isoformat().replace("+00:00", "Z"),
+        "derivedStale": {"dollar": False, "gold18K": False},
+    }
+    result = server._normalize_market_document(source)
+    assert result["usd_stale"] is True
+    assert result["gold_stale"] is True
 
 
 def test_market_decoder_accepts_github_contents_base64_envelope():
@@ -202,7 +216,7 @@ def test_market_endpoint_returns_503_until_cache_is_ready(client, monkeypatch):
 def test_market_endpoint_serves_compact_cached_payload(client, monkeypatch):
     payload = {
         "v": 1,
-        "updated_at": "2026-11-24T12:00:00Z",
+        "updated_at": server.dt.datetime.now(server.dt.timezone.utc).isoformat().replace("+00:00", "Z"),
         "usd_toman": 1_000_000,
         "gold18k_toman": 50_000_000,
         "usd_stale": False,
@@ -214,6 +228,27 @@ def test_market_endpoint_serves_compact_cached_payload(client, monkeypatch):
     assert response.status_code == 200
     assert response.get_json() == payload
     assert response.headers["Cache-Control"].startswith("no-store")
+
+
+def test_market_endpoint_marks_old_source_as_stale(client, monkeypatch):
+    old_time = server.dt.datetime.now(server.dt.timezone.utc) - server.dt.timedelta(
+        seconds=server.MARKET_MAX_AGE_SECONDS + 5
+    )
+    payload = {
+        "v": 1,
+        "updated_at": old_time.isoformat().replace("+00:00", "Z"),
+        "usd_toman": 1_000_000,
+        "gold18k_toman": 50_000_000,
+        "usd_stale": False,
+        "gold_stale": False,
+    }
+    monkeypatch.setattr(server, "market_snapshot", payload)
+    monkeypatch.setattr(server, "market_snapshot_fetched_at", server.time.time())
+    response = client.get("/api/market")
+    assert response.status_code == 200
+    result = response.get_json()
+    assert result["usd_stale"] is True
+    assert result["gold_stale"] is True
 
 
 def test_market_refresh_keeps_last_good_cache_on_failure(monkeypatch):

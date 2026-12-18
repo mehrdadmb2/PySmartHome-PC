@@ -1,5 +1,6 @@
 # 🏠 PySmartHome-PC
 
+
 <p align="center">
   <strong>Local-first ESP32 telemetry · resilient OLED firmware · live Iran-market prices</strong><br>
   <sub>ESP32 / ESP32-S3 → Python collector → local dashboard → optional GitHub Pages sync</sub>
@@ -25,6 +26,15 @@
 
 
 > **Project summary (فارسی):** سامانه‌ای برای خواندن دما و رطوبت از بردهای ESP32، ذخیره‌سازی محلی CSV، نمایش زنده و تاریخچه در داشبورد، برنامه‌ریزی خاموشی برق، همگام‌سازی انتخابی با GitHub و انتشار یک داشبورد عمومی روی GitHub Pages. اجرای محلی بدون GitHub هم کار می‌کند.
+
+## GitHub sync authentication troubleshooting (4.2.1)
+
+- `401 Bad credentials`: the token is invalid, expired, revoked, or overridden. Create a new token and set `PYSMART_GITHUB_TOKEN` in the local `.env`, then fully restart the server.
+- A process-level `PYSMART_GITHUB_TOKEN` takes precedence over `.env`. On PowerShell, check whether one is set with `Test-Path Env:PYSMART_GITHUB_TOKEN`; remove the current-shell override with `Remove-Item Env:PYSMART_GITHUB_TOKEN` if appropriate.
+- `403`: for a fine-grained token, select `mehrdadmb2/PySmartHome-PC` and grant `Contents: Read and write`.
+- Run `python tools/check_github_access.py` for a read-only token and repository check. It never prints the token and does not change repository contents.
+- After an authentication failure, cloud sync pauses until the credential is changed and the server restarted. Local sensor polling and disk writes continue; the next successful sync reconciles all retained historical files.
+
 
 ---
 
@@ -223,7 +233,7 @@ The Python service refreshes the compact snapshot every 300 seconds by default, 
 
 The ESP32 makes a plain HTTP request to the PC over the trusted home LAN. That request runs in a low-priority FreeRTOS task pinned to the network core—not inside `loop()`. The task uses a fixed 384-byte ArduinoJson document, rejects unexpectedly large responses, applies short connection/read timeouts, and retries with backoff (30 seconds up to five minutes). It does not establish TLS, perform currency conversion, or parse the full ArzPulse JSON. The last good values remain in memory during temporary failures. The board compares the snapshot's `updated_at` marker before refreshing its freshness timer, so repeatedly receiving an unchanged old cache does not make stale prices look fresh.
 
-**PC LAN setup is required for prices:** version 4.2.0 retains the LAN binding introduced in 4.1.2 for the ESP32 hardware profile, including migration from an older `.env` that still says `PYSMART_HOME_HOST=127.0.0.1`. Run `tools/enable_lan_firewall.ps1` as Administrator to allow TCP/5000 only from `LocalSubnet` on the Windows Private profile. Change `192.168.1.100` in both sketches to the actual PC LAN IP. Do not expose or port-forward port 5000 to the public internet. Set `PYSMART_HOME_LAN_ACCESS=0` to restore loopback-only mode.
+**PC LAN setup is required for prices:** version 4.2.1 retains the LAN binding introduced in 4.1.2 for the ESP32 hardware profile, including migration from an older `.env` that still says `PYSMART_HOME_HOST=127.0.0.1`. Run `tools/enable_lan_firewall.ps1` as Administrator to allow TCP/5000 only from `LocalSubnet` on the Windows Private profile. Change `192.168.1.100` in both sketches to the actual PC LAN IP. Do not expose or port-forward port 5000 to the public internet. Set `PYSMART_HOME_LAN_ACCESS=0` to restore loopback-only mode.
 
 ### OLED and board recovery behaviour
 
@@ -295,7 +305,7 @@ The current firmware does not require NTPClient. Install the Adafruit and Arduin
 
 ### Run on the local network
 
-Version 4.2.0 retains the `0.0.0.0` default introduced in 4.1.2 for the ESP32 hardware profile. The supplied firewall script permits TCP port 5000 only from `LocalSubnet` while Windows is on the Private profile. Run it from an elevated PowerShell window:
+Version 4.2.1 retains the `0.0.0.0` default introduced in 4.1.2 for the ESP32 hardware profile. The supplied firewall script permits TCP port 5000 only from `LocalSubnet` while Windows is on the Private profile. Run it from an elevated PowerShell window:
 
 ```powershell
 New-NetFirewallRule -DisplayName "PySmartHome-PC LAN" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 5000 -Profile Private
