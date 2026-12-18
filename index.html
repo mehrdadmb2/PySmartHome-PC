@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#081827">
   <meta name="application-name" content="PySmartHome-PC">
   <meta name="color-scheme" content="dark light">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net https://mehrdadmb2.github.io; connect-src 'self' https://github-page-insights-worker.game-developer-mb.workers.dev; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net https://mehrdadmb2.github.io; connect-src 'self' https://github-page-insights-worker.game-developer-mb.workers.dev; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob:; font-src 'self' data: https://fonts.gstatic.com; object-src 'none'; base-uri 'self'; frame-ancestors 'self'">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <meta name="mobile-web-app-capable" content="yes">
@@ -14,6 +14,9 @@
   <meta name="description" content="Resilient smart-home monitoring with two-way local and GitHub data recovery.">
   <title>PySmartHome • Weather-inspired Smart Home</title>
   <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Vazirmatn:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -89,6 +92,21 @@
         <button class="primary-button sync-now-button" id="sync-now-btn" type="button"><span aria-hidden="true">↻</span> Reconcile now</button>
       </div>
       <div class="sync-detail-line" id="sync-detail-line" role="status" aria-live="polite">Waiting for synchronization status…</div>
+    </section>
+
+    <section class="market-control glass-panel" id="market-control" aria-labelledby="market-title">
+      <div class="section-heading market-heading">
+        <div><span class="eyebrow">MARKET DATA / RATE-LIMIT SAFE</span><h3 id="market-title">Market proxy monitor</h3>
+        <p class="heading-note">Server-side refresh is locked to a five-minute interval. Dashboard checks only the local cache.</p></div>
+        <span class="market-state-badge" id="market-state-badge" data-state="unknown">CHECKING</span>
+      </div>
+      <div class="market-metrics">
+        <article class="market-metric"><span class="market-icon usd">＄</span><div><small>USD / TOMAN</small><strong id="market-usd">--</strong><em id="market-usd-state">Waiting for snapshot</em></div></article>
+        <article class="market-metric"><span class="market-icon gold">◆</span><div><small>18K GOLD / GRAM</small><strong id="market-gold">--</strong><em id="market-gold-state">Waiting for snapshot</em></div></article>
+        <article class="market-metric"><span class="market-icon clock">↻</span><div><small>NEXT SERVER FETCH</small><strong id="market-next">--</strong><em id="market-last">Last attempt: --</em></div></article>
+        <article class="market-metric"><span class="market-icon source">◎</span><div><small>DATA SOURCE</small><strong id="market-source">--</strong><em id="market-age">Cache age: --</em></div></article>
+      </div>
+      <div class="market-detail" id="market-detail" role="status" aria-live="polite">Market proxy status will appear after the first server check.</div>
     </section>
 
     <section class="section-block">

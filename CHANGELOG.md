@@ -1,3 +1,21 @@
+## 4.3.0 - 2026-12-18
+
+### Reliability and runtime
+- Locked market provider refreshes to one attempt every 300 seconds, including failure cycles, to avoid rapid retry bursts and rate-limit pressure.
+- Prefer the raw GitHub snapshot endpoint before the GitHub Contents API and CDN fallbacks.
+- Poll ESP32 nodes concurrently with independent HTTP sessions so a slow node does not delay the other node's readings.
+- Use one shared HTTP runtime for CLI and desktop mode; Waitress is the production WSGI server.
+- Added a Windows smart launcher that checks for an existing healthy server, creates the virtual environment, installs or updates dependencies only when required, and starts the server.
+- Added optional Startup-folder shortcut installation and removal scripts.
+
+### Dashboard
+- Added a market proxy monitor with USD, 18K gold, cache age, source, and next-refresh countdown.
+- Added clearer GitHub sync states and last-operation diagnostics.
+- Refined the default dark visual system with richer glass surfaces, depth, typography, responsive cards, and restrained motion.
+
+### Security
+- The bundled `config.txt` secret file is intentionally excluded from release archives. Keep your local token file private and never upload it to GitHub.
+
 ## 4.2.1 - 2026-12-18
 
 - GitHub authentication failures (401/403) are now classified separately, shown clearly in the dashboard, and paused until credentials are rotated; sensor polling continues.

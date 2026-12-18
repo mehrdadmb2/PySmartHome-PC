@@ -135,7 +135,9 @@ POLL_INTERVAL = env_int("PYSMART_HOME_POLL_SECONDS", 10, 3, 3600)
 PUBLISH_INTERVAL = env_int("PYSMART_HOME_PUBLISH_SECONDS", 300, 30, 86400)
 NODE_TIMEOUT = env_int("PYSMART_HOME_NODE_TIMEOUT", 45, 20, 86400)
 HTTP_TIMEOUT = env_int("PYSMART_HOME_HTTP_TIMEOUT", 4, 1, 60)
-MARKET_REFRESH_SECONDS = env_int("PYSMART_MARKET_REFRESH_SECONDS", 300, 60, 3600)
+# Market providers are deliberately contacted no more than once every five minutes.
+# This is a fixed safety interval; sensor polling remains independent.
+MARKET_REFRESH_SECONDS = 300
 MARKET_HTTP_TIMEOUT = env_int("PYSMART_MARKET_HTTP_TIMEOUT", 5, 3, 20)
 MARKET_CONNECT_TIMEOUT = env_int("PYSMART_MARKET_CONNECT_TIMEOUT", 2, 1, 10)
 MARKET_MAX_AGE_SECONDS = env_int("PYSMART_MARKET_MAX_AGE_SECONDS", 900, 60, 86400)
@@ -144,7 +146,10 @@ MARKET_MAX_AGE_SECONDS = env_int("PYSMART_MARKET_MAX_AGE_SECONDS", 900, 60, 8640
 # api.github.com, while raw.githubusercontent.com may be blocked or slow on
 # some networks. Each fallback still targets a *file*, never a /tree/ directory.
 MARKET_API_URL = "https://api.github.com/repos/mehrdadmb2/PySmartHome-PC/contents/market/esp32.json?ref=main"
-MARKET_SOURCE_URL = os.getenv("PYSMART_MARKET_SOURCE_URL", MARKET_API_URL).strip() or MARKET_API_URL
+MARKET_SOURCE_URL = os.getenv(
+    "PYSMART_MARKET_SOURCE_URL",
+    "https://raw.githubusercontent.com/mehrdadmb2/PySmartHome-PC/main/market/esp32.json",
+).strip() or "https://raw.githubusercontent.com/mehrdadmb2/PySmartHome-PC/main/market/esp32.json"
 _DEFAULT_MARKET_URLS = (
     MARKET_API_URL,
     "https://raw.githubusercontent.com/mehrdadmb2/PySmartHome-PC/main/market/esp32.json",
@@ -155,7 +160,12 @@ _DEFAULT_MARKET_URLS = (
     "https://mehrdadmb2.github.io/ArzPulse/data/latest.json",
 )
 MARKET_SOURCE_URLS: list[str] = []
-for _url in (MARKET_API_URL, MARKET_SOURCE_URL):
+for _url in (
+    MARKET_SOURCE_URL,
+    "https://raw.githubusercontent.com/mehrdadmb2/PySmartHome-PC/main/market/esp32.json",
+    "https://cdn.jsdelivr.net/gh/mehrdadmb2/PySmartHome-PC@main/market/esp32.json",
+    MARKET_API_URL,
+):
     if _url and _url not in MARKET_SOURCE_URLS:
         MARKET_SOURCE_URLS.append(_url)
 for _url in os.getenv("PYSMART_MARKET_FALLBACK_URLS", "").split(","):
@@ -506,11 +516,12 @@ def read_samples(board: str, date_value: str) -> list[dict[str, Any]]:
     return rows
 
 # ---------------------------- sensor polling --------------------------------
-session = requests.Session()
-# Keep GitHub publishing on its own HTTP session so concurrent market/sensor
-# requests cannot share mutable session state with the reconciliation engine.
+# Each sensor owns its own HTTP session; the two pollers can run concurrently
+# without sharing mutable requests.Session state with each other or GitHub sync.
+sensor_sessions = {board: requests.Session() for board in BOARDS}
+for _sensor_session in sensor_sessions.values():
+    _sensor_session.headers.update({"User-Agent": "PySmartHome-PC/4.3.0"})
 github_session = requests.Session()
-session.headers.update({"User-Agent": "PySmartHome-PC/4.2.1"})
 
 
 def normalize_sensor_payload(payload: Any) -> tuple[float, float]:
@@ -531,7 +542,7 @@ def poll_board(board: str) -> None:
     started = time.perf_counter()
     url = BOARDS[board]["url"]
     try:
-        response = session.get(url, timeout=HTTP_TIMEOUT)
+        response = sensor_sessions[board].get(url, timeout=HTTP_TIMEOUT)
         latency = int((time.perf_counter() - started) * 1000)
         response.raise_for_status()
         temperature, humidity = normalize_sensor_payload(response.json())
@@ -558,8 +569,10 @@ def poll_board(board: str) -> None:
 
 
 def poll_all() -> None:
-    for board in BOARDS:
-        poll_board(board)
+    # Do not let a slow/offline node delay fresh readings from the other room.
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=len(BOARDS), thread_name_prefix="sensor-poll") as pool:
+        list(pool.map(poll_board, BOARDS))
     with state_lock:
         runtime["last_poll"] = iso_now()
         runtime["poll_cycles"] += 1
@@ -664,6 +677,13 @@ def publish_to_github_once() -> bool:
             runtime["last_publish"] = iso_now()
             runtime["last_publish_ok"] = ok
             runtime["publish_error"] = result.get("error")
+            runtime["last_sync_result"] = {
+                "uploaded": int(result.get("uploaded", 0) or 0),
+                "downloaded": int(result.get("downloaded", 0) or 0),
+                "merged": int(result.get("merged", 0) or 0),
+                "recovered": int(result.get("recovered", 0) or 0),
+                "completed_at": iso_now(),
+            }
         if ok:
             logger.info(
                 "GitHub data reconciliation completed • upload=%s download=%s merge=%s repair=%s",
@@ -808,7 +828,7 @@ def _market_source_headers(source_url: str) -> dict[str, str]:
         "Accept": "application/vnd.github.raw+json" if is_api else "application/json",
         "Cache-Control": "no-cache",
         "Accept-Encoding": "identity",
-        "User-Agent": "PySmartHome-PC/4.2.1 market-proxy",
+        "User-Agent": "PySmartHome-PC/4.3.0 market-proxy",
         "Connection": "close",
     }
     if is_api and GITHUB_TOKEN:
@@ -924,15 +944,16 @@ def refresh_market_snapshot_once() -> bool:
 
 
 def market_worker_loop() -> None:
+    """Refresh market data at a strict five-minute cadence, even after errors.
+
+    Failure backoff is intentionally not shorter than the normal cadence: repeated
+    provider failures must never cause a burst of requests or trigger rate limits.
+    """
     while True:
-        ok = refresh_market_snapshot_once()
-        if ok:
-            delay = MARKET_REFRESH_SECONDS
-        else:
-            with market_lock:
-                failures = max(1, market_consecutive_failures)
-            delay = min(300, max(15, 15 * (2 ** min(failures - 1, 4))))
-        time.sleep(delay)
+        started = time.monotonic()
+        refresh_market_snapshot_once()
+        elapsed = time.monotonic() - started
+        time.sleep(max(1.0, MARKET_REFRESH_SECONDS - elapsed))
 
 
 # ---------------------------- background worker -----------------------------
@@ -1113,7 +1134,7 @@ def api_health():
     return jsonify({
         "ok": True,
         "service": "PySmartHome-PC",
-        "version": "4.2.1",
+        "version": "4.3.0",
         "schema_version": 5,
         "time": iso_now(),
         "timezone": "Asia/Tehran",
@@ -1145,7 +1166,7 @@ def api_diagnostics():
             market_error = market_snapshot_error
             market_source = market_snapshot_source
         return jsonify({
-            "version": "4.2.1",
+            "version": "4.3.0",
             "generated_at": iso_now(),
             "uptime_seconds": max(0, int(time.time() - runtime["started_at"])),
             "poll_cycles": runtime["poll_cycles"],
@@ -1159,6 +1180,14 @@ def api_diagnostics():
             "market_proxy_source": market_source,
             "market_source_count": len(MARKET_SOURCE_URLS),
             "market_cache_persisted": MARKET_CACHE_FILE.is_file(),
+            "market_refresh_seconds": MARKET_REFRESH_SECONDS,
+            "market_last_attempt_at": (
+                dt.datetime.fromtimestamp(market_last_attempt_at, IRAN_TZ).isoformat()
+                if market_last_attempt_at else None
+            ),
+            "market_next_refresh_in_seconds": max(
+                0, MARKET_REFRESH_SECONDS - int(time.time() - market_last_attempt_at)
+            ) if market_last_attempt_at else 0,
             "market_max_age_seconds": MARKET_MAX_AGE_SECONDS,
             "market_lan_access_enabled": HOST in {"0.0.0.0", "::"},
             "host": HOST,
@@ -1202,6 +1231,7 @@ def api_dashboard():
                 "publish_ok": runtime["last_publish_ok"],
                 "publish_error": runtime["publish_error"],
                 "poll_cycles": runtime["poll_cycles"],
+                "last_sync_result": runtime.get("last_sync_result"),
                 "sync": github_sync_status(),
             },
             "config": {
@@ -1409,6 +1439,22 @@ def public_files(path: str):
     return jsonify({"error": "not found"}), 404
 
 
+
+def run_http_server() -> None:
+    """Run the same threaded WSGI server in CLI and desktop modes."""
+    start_worker()
+    try:
+        from waitress import serve
+        logger.info("HTTP runtime: Waitress production WSGI • threads=12", extra={"category": "SYS"})
+        serve(app, host=HOST, port=PORT, threads=12, channel_timeout=30)
+    except ImportError:
+        logger.warning(
+            "Waitress is missing; using Flask development server. Run PySmartHome-Launcher.bat to repair dependencies.",
+            extra={"category": "SYS"},
+        )
+        app.run(host=HOST, port=PORT, debug=False, threaded=True, use_reloader=False)
+
+
 if __name__ == "__main__":
     logger.info("PySmartHome-PC starting", extra={"category": "SYS"})
     logger.info("Server: http://%s:%s", HOST, PORT, extra={"category": "SYS"})
@@ -1425,5 +1471,4 @@ if __name__ == "__main__":
     if HOST not in {"0.0.0.0", "::"}:
         logger.warning("Market LAN access is disabled • set PYSMART_HOME_LAN_ACCESS=1 and restart", extra={"category": "MARKET"})
     logger.info("Outage reference: today 13:00–15:00 • Friday skipped", extra={"category": "OUTAGE"})
-    start_worker()
-    app.run(host=HOST, port=PORT, debug=False, threaded=True)
+    run_http_server()

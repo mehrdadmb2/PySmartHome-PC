@@ -22,8 +22,7 @@ logger = logging.getLogger("pysmarthome.desktop")
 
 
 def run_server() -> None:
-    server.start_worker()
-    server.app.run(host=server.HOST, port=server.PORT, debug=False, threaded=True, use_reloader=False)
+    server.run_http_server()
 
 
 def wait_for_server(timeout: float = 20.0) -> bool:
@@ -40,7 +39,8 @@ def wait_for_server(timeout: float = 20.0) -> bool:
 
 
 def main() -> int:
-    threading.Thread(target=run_server, name="pysmarthome-http", daemon=True).start()
+    if not wait_for_server(timeout=0.8):
+        threading.Thread(target=run_server, name="pysmarthome-http", daemon=True).start()
     if not wait_for_server():
         logger.error("The local web server did not become ready. Check whether port %s is in use.", server.PORT)
         return 1

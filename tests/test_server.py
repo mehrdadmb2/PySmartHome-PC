@@ -20,7 +20,7 @@ def test_health_has_version_and_timezone(client):
     data = response.get_json()
     assert data["ok"] is True
     assert data["timezone"] == "Asia/Tehran"
-    assert data["version"] == "4.2.1"
+    assert data["version"] == "4.3.0"
 
 
 def test_sensor_payload_accepts_supported_firmware_keys():

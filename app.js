@@ -229,7 +229,7 @@
     setText('hero-sync', server.last_publish ? formatRelative(server.last_publish) : '--');
     setText('hero-samples', formatNumber(Object.values(nodes).reduce((a, n) => a + (Number(n?.samples) || 0), 0)));
     setText('health-worker', state.mode === 'local' ? (d.config ? 'Running' : 'Unknown') : 'Snapshot');
-    setText('health-github', d?.server?.publish_ok === false ? 'Degraded' : 'OK');
+    setText('health-github', d?.server?.publish_ok === true ? 'Synced' : d?.server?.publish_ok === false ? 'Degraded' : 'Waiting');
     setText('health-threshold', `${formatNumber(d?.thresholds?.temperature_alert_c ?? d?.config?.temperature_alert_c ?? CONFIG.tempAlertDefault, 0)} °C`);
     
     // ===== FIX: Power state =====
@@ -830,6 +830,60 @@
   }
 
   // ---- boot ----
+  let marketNextRefreshAt = 0;
+  let marketPanelTimer = null;
+
+  function formatCountdown(seconds) {
+    const n = Math.max(0, Math.floor(Number(seconds) || 0));
+    return `${String(Math.floor(n / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}`;
+  }
+
+  async function refreshMarketPanel() {
+    if (state.mode !== 'local') {
+      setText('market-state-badge', 'LOCAL SERVER ONLY');
+      setText('market-detail', 'The public GitHub Pages mirror does not run the market proxy. Open the local PC dashboard to inspect the live server cache.');
+      return;
+    }
+    try {
+      const [diagResponse, marketResponse] = await Promise.all([
+        fetchWithTimeout('/api/diagnostics', {}, 4000),
+        fetchWithTimeout('/api/market', {}, 4000),
+      ]);
+      const diag = await safeJson(diagResponse);
+      const market = marketResponse.ok ? await marketResponse.json() : null;
+      const ready = Boolean(diag.market_proxy_ready && market);
+      const age = Number(diag.market_proxy_age_seconds);
+      const isOld = !Number.isFinite(age) || age > Number(diag.market_max_age_seconds || 900);
+      const stale = !ready || isOld || market?.usd_stale || market?.gold_stale;
+      const badge = $('market-state-badge');
+      if (badge) {
+        badge.textContent = !ready ? 'NO SNAPSHOT' : stale ? 'STALE / DEGRADED' : 'LIVE CACHE';
+        badge.dataset.state = !ready ? 'error' : stale ? 'stale' : 'live';
+      }
+      setText('market-usd', market?.usd_toman != null ? formatNumber(market.usd_toman) + ' T' : '--');
+      setText('market-gold', market?.gold18k_toman != null ? formatNumber(market.gold18k_toman) + ' T' : '--');
+      setText('market-usd-state', market?.usd_stale ? 'Source value is stale' : 'Source value validated');
+      setText('market-gold-state', market?.gold_stale ? 'Source value is stale' : 'Source value validated');
+      setText('market-source', String(diag.market_proxy_source || 'Unknown').replace(/^https?:\/\//, '').split('/')[0]);
+      setText('market-age', `Cache age: ${Number.isFinite(age) ? formatDuration(age) : '--'}`);
+      marketNextRefreshAt = Date.now() + Math.max(0, Number(diag.market_next_refresh_in_seconds) || 0) * 1000;
+      setText('market-next', formatCountdown(diag.market_next_refresh_in_seconds));
+      setText('market-last', `Last attempt: ${diag.market_last_attempt_at ? formatRelative(diag.market_last_attempt_at) : '--'}`);
+      setText('market-detail', ready
+        ? `Server refresh interval: ${Math.round((diag.market_refresh_seconds || 300) / 60)} minutes • providers configured: ${diag.market_source_count || 0} • source timestamp: ${market.updated_at || '--'}`
+        : `Market data is not ready. ${diag.market_proxy_error || market?.detail || 'The server will retry on its five-minute schedule.'}`);
+    } catch (error) {
+      const badge = $('market-state-badge');
+      if (badge) { badge.textContent = 'STATUS UNAVAILABLE'; badge.dataset.state = 'error'; }
+      setText('market-detail', `Could not read the local market cache: ${error.message}`);
+    }
+  }
+
+  function tickMarketCountdown() {
+    if (!marketNextRefreshAt) return;
+    setText('market-next', formatCountdown(Math.max(0, Math.ceil((marketNextRefreshAt - Date.now()) / 1000))));
+  }
+
   async function boot() {
     applyTheme(localStorage.getItem('psh-theme')||'midnight');
     $('chart-date').value = state.date;
@@ -839,12 +893,14 @@
     toggleClass('file-manager', 'hidden', state.mode !== 'local');
     if ($('admin-key')) $('admin-key').value = sessionStorage.getItem('psh-admin-key') || '';
     registerServiceWorker();
-    await Promise.all([refreshDashboard(),refreshOutage(),renderChart(),refreshSyncStatus()]);
+    await Promise.all([refreshDashboard(),refreshOutage(),renderChart(),refreshSyncStatus(),refreshMarketPanel()]);
     if (state.mode === 'local') await refreshFiles();
     setInterval(refreshDashboard,CONFIG.refreshMs);
     setInterval(refreshOutage,60000);
     setInterval(renderChart,30000);
     setInterval(refreshSyncStatus,30000);
+    setInterval(refreshMarketPanel,15000);
+    setInterval(tickMarketCountdown,1000);
   }
 
   boot();

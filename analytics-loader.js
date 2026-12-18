@@ -12,7 +12,7 @@
     platformName: 'PySmartHome-PC GitHub Pages',
     platformType: 'web',
     environment: 'production',
-    appVersion: '4.2.1',
+    appVersion: '4.3.0',
     advancedTelemetry: false,
     trackPageLeave: false,
     trackClicks: false,

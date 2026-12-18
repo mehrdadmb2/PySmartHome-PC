@@ -95,7 +95,7 @@ class GitHubSyncEngine:
             "Accept": "application/vnd.github+json",
             "Authorization": f"Bearer {self.token}",
             "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "PySmartHome-PC/4.2.1",
+            "User-Agent": "PySmartHome-PC/4.3.0",
         }
 
     def _request(

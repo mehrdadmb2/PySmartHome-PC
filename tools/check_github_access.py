@@ -22,7 +22,7 @@ def main() -> int:
         "Accept": "application/vnd.github+json",
         "Authorization": f"Bearer {token}",
         "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "PySmartHome-PC/4.2.1 credential-check",
+        "User-Agent": "PySmartHome-PC/4.3.0 credential-check",
     }
     try:
         user = session.get("https://api.github.com/user", headers=headers, timeout=(5, 12))

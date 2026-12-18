@@ -29,7 +29,7 @@ SOURCE_URLS = (
     "https://mehrdadmb2.github.io/ArzPulse/data/latest.json",
 )
 MAX_SOURCE_AGE = timedelta(minutes=20)
-USER_AGENT = "PySmartHome-PC-MarketSnapshot/4.2.1 (+https://github.com/mehrdadmb2/PySmartHome-PC)"
+USER_AGENT = "PySmartHome-PC-MarketSnapshot/4.3.0 (+https://github.com/mehrdadmb2/PySmartHome-PC)"
 
 
 def parse_timestamp(value: Any) -> datetime | None:
