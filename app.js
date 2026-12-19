@@ -34,6 +34,11 @@
     operationsBusy: false,
     publicFreshness: null,
     marketPublicHealth: null,
+    publicMarketDetails: null,
+    arzPulseLiveHealth: null,
+    githubActionsHealth: null,
+    githubActionsCheckedAt: 0,
+    localHealthContext: null,
   };
 
   const THEMES = ['midnight','cyberpunk','ocean','aurora','forest','sunset','candy','retro','matrix','light'];
@@ -960,6 +965,7 @@
       ['runtime-sensor-dot','runtime-sync-dot'].forEach(id => setRuntimeDot(id, stale ? 'warning' : 'ok'));
       ['runtime-audit-dot','runtime-duration-dot'].forEach(id => setRuntimeDot(id, 'neutral'));
       setText('sidebar-home-state', stale ? 'Snapshot stale' : 'Snapshot');
+      renderPublicComponentHealth();
       return;
     }
 
@@ -1034,6 +1040,8 @@
       setText('sidebar-home-state', !pollFresh || online < total ? 'Degraded' : 'Online');
       setText('sidebar-node-count', `${online}/${total || 2}`);
       setText('intro-updated', `Live · updated ${formatRelative(diag.generated_at)}`);
+      state.localHealthContext = { diag, nodes };
+      renderLocalComponentHealth(diag, nodes);
     } catch (error) {
       setText('server-overall-state', 'DIAGNOSTICS UNAVAILABLE');
       setText('server-overall-detail', error.message || 'Could not reach the local diagnostics endpoint.');
@@ -1043,6 +1051,251 @@
     } finally {
       state.operationsBusy = false;
     }
+  }
+
+  async function probeArzPulseLatest(cacheKey = Date.now()) {
+    const url = `https://raw.githubusercontent.com/mehrdadmb2/ArzPulse/main/docs/data/latest.json?probe=${cacheKey}`;
+    try {
+      const response = await fetchWithTimeout(url, { cache: 'no-store' }, 5500);
+      if (!response.ok) return {
+        state: 'unknown', checkedAt: new Date().toISOString(), sourceTime: null, ageSeconds: null,
+        detail: `ArzPulse could not be verified directly (HTTP ${response.status}). This may be a network/CORS restriction, not proof the source is down.`,
+      };
+      const payload = await response.json();
+      const sourceTime = payload?.timestamp;
+      const time = sourceTime ? Date.parse(sourceTime) : NaN;
+      const dollarValid = Number.isFinite(Number(payload?.dollarPrice)) && Number(payload.dollarPrice) > 0;
+      const goldValid = Number.isFinite(Number(payload?.gold18K)) && Number(payload.gold18K) > 0;
+      if (!dollarValid || !goldValid || !Number.isFinite(time)) return {
+        state: 'error', checkedAt: new Date().toISOString(), sourceTime: sourceTime || null, ageSeconds: null,
+        detail: 'ArzPulse latest.json was reached, but its timestamp or price values are invalid.',
+      };
+      const ageSeconds = Math.floor((Date.now() - time) / 1000);
+      const clockSkew = ageSeconds < -300;
+      const derived = payload.derivedStale || {};
+      const stale = clockSkew || ageSeconds < 0 || ageSeconds > 1200 || derived.dollar === true || derived.gold18K === true;
+      return {
+        state: stale ? 'stale' : 'fresh', checkedAt: new Date().toISOString(), sourceTime,
+        ageSeconds: Math.max(0, ageSeconds),
+        detail: stale
+          ? `ArzPulse source is reachable and contains valid values, but its timestamp is ${clockSkew ? 'ahead of the PC clock' : `${formatDuration(Math.max(0, ageSeconds))} old`}.`
+          : `ArzPulse latest.json is reachable and current (${formatDuration(ageSeconds)} old).`,
+      };
+    } catch (error) {
+      return {
+        state: 'unknown', checkedAt: new Date().toISOString(), sourceTime: null, ageSeconds: null,
+        detail: `The browser could not verify ArzPulse directly (${error.message}). This may be CORS, network, or rate limiting; it is not treated as an upstream failure.`,
+      };
+    }
+  }
+
+  function healthEscape(value) {
+    return String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
+  }
+
+  function healthCard(title, state, detail, meta = '', url = '') {
+    const normalized = ({healthy:'ok',fresh:'ok',success:'ok',warning:'warn',stale:'warn',degraded:'warn',failed:'bad',error:'bad',offline:'bad',unavailable:'bad',unknown:'neutral',not_observable:'neutral',running:'ok'})[String(state || '').toLowerCase()] || 'neutral';
+    const label = String(state || 'UNKNOWN').replaceAll('_',' ').toUpperCase();
+    const metaHtml = url
+      ? `${healthEscape(meta)}${meta ? ' · ' : ''}<a href="${healthEscape(url)}" target="_blank" rel="noopener noreferrer">Open details ↗</a>`
+      : healthEscape(meta);
+    return `<article class="component-health-card"><div class="component-health-top"><strong class="component-health-title">${healthEscape(title)}</strong><span class="component-health-state" data-state="${normalized}">${healthEscape(label)}</span></div><div class="component-health-detail">${healthEscape(detail)}</div>${metaHtml ? `<div class="component-health-meta">${metaHtml}</div>` : ''}</article>`;
+  }
+
+  function renderHealthCards(items) {
+    const root = $('component-health-grid');
+    if (!root) return;
+    root.innerHTML = items.length ? items.join('') : '<div class="component-health-empty">No component checks are available yet.</div>';
+    setText('component-health-updated', `Checked ${tehranFormatter({hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}).format(new Date())}`);
+  }
+
+  function renderLocalComponentHealth(diag, nodes = {}) {
+    if (!diag) return;
+    const items = [];
+    const sensorHealth = diag.sensor_health || {};
+    for (const board of ['esp32_1','esp32_s3']) {
+      const node = sensorHealth[board] || nodes[board] || {};
+      const online = Boolean(node.online);
+      const sample = node.last_success || node.last_seen;
+      const detail = online
+        ? `${formatNumber(node.temperature,1)} °C · ${formatNumber(node.humidity,1)}% humidity · ${formatNumber(node.latency_ms)} ms response`
+        : (node.last_error || 'No recent successful sensor response.');
+      const meta = `Last update: ${sample ? formatRelative(sample) : 'not received'} · samples: ${formatNumber(node.samples || 0)} · failures: ${formatNumber(node.consecutive_failures || 0)}`;
+      items.push(healthCard(node.name || (board === 'esp32_1' ? 'Room 1 · Hub' : 'Room 2 · Sensor S3'), online ? 'healthy' : 'offline', detail, meta));
+    }
+
+    const sync = diag.github_sync || {};
+    const syncEnabled = Boolean(diag.github_sync_enabled);
+    const lastSync = diag.last_sync_success_at || sync.last_success_at;
+    const syncError = diag.last_sync_error || sync.last_error || diag.publish_error || '';
+    const syncAge = lastSync ? (Date.now() - Date.parse(lastSync)) / 1000 : Infinity;
+    const syncIsStale = !Number.isFinite(syncAge) || syncAge > (Number(diag.publish_interval_seconds) || 300) * 2;
+    const syncState = !syncEnabled ? 'not configured' : syncError ? 'degraded' : diag.sync_in_progress ? 'running' : lastSync && syncIsStale ? 'warning' : lastSync ? 'healthy' : 'unknown';
+    const result = diag.last_sync_result || {};
+    items.push(healthCard('PC → PySmartHome GitHub sync', syncState,
+      !syncEnabled ? 'GitHub publishing is not configured; local sensor collection remains active.' : syncError ? syncError : `Last verified publication ${lastSync ? formatRelative(lastSync) : 'not confirmed'}.`,
+      `Attempt: ${diag.last_sync_attempt_at ? formatRelative(diag.last_sync_attempt_at) : '—'} · uploaded ${result.uploaded || 0} · downloaded ${result.downloaded || 0} · merged ${result.merged || 0} · ${result.commit_sha ? `commit ${String(result.commit_sha).slice(0,12)}` : 'no commit id'} · ${diag.last_sync_duration_seconds == null ? '—' : `${Number(diag.last_sync_duration_seconds).toFixed(1)}s`}`));
+
+    const checks = Array.isArray(diag.market_source_checks) ? diag.market_source_checks : [];
+    const liveArz = state.arzPulseLiveHealth;
+    items.push(healthCard('ArzPulse live source repository', liveArz?.state || 'unknown',
+      liveArz?.detail || 'The browser has not checked the ArzPulse source directly yet.',
+      `Checked: ${liveArz?.checkedAt ? formatRelative(liveArz.checkedAt) : '—'} · source timestamp: ${liveArz?.sourceTime || '—'} · age: ${liveArz?.ageSeconds == null ? '—' : formatDuration(liveArz.ageSeconds)}`,
+      'https://github.com/mehrdadmb2/ArzPulse'));
+    const arz = checks.filter(row => String(row.source || '').toLowerCase().includes('arzPulse'.toLowerCase()));
+    const arzFresh = arz.some(row => row.state === 'fresh');
+    const arzStale = arz.some(row => row.state === 'stale');
+    const arzError = arz.length > 0 && arz.every(row => row.state === 'error');
+    const price = diag.market_prices || {};
+    const priceAge = diag.market_source_age_seconds;
+    const arzState = arzFresh ? 'fresh' : arzStale ? 'stale' : arzError ? 'error' : 'unknown';
+    items.push(healthCard('ArzPulse source mirrors used by the PC', arzState,
+      arzFresh ? 'At least one ArzPulse mirror supplied fresh data.' : arzStale ? 'ArzPulse data was reached, but its source timestamp is old. This is a freshness problem, not a network failure.' : arzError ? 'No ArzPulse mirror returned a valid price document. Inspect the source checks below.' : 'No direct ArzPulse check has been recorded yet.',
+      `Source timestamp: ${price.source_timestamp || 'unknown'} · age: ${priceAge == null ? '—' : formatDuration(priceAge)}`));
+
+    const repoChecks = checks.filter(row => String(row.source || '').toLowerCase().includes('PySmartHome repository'.toLowerCase()));
+    const repoError = repoChecks.length > 0 && repoChecks.every(row => row.state === 'error');
+    const proxyState = diag.market_last_result_state;
+    const repoState = !diag.market_proxy_ready ? 'error' : repoError ? 'error' : proxyState === 'stale' ? 'stale' : proxyState === 'error' ? 'degraded' : 'healthy';
+    const repoDetail = !diag.market_proxy_ready
+      ? 'No valid prices have been cached or received from any repository/source.'
+      : repoError ? 'All PySmartHome repository mirrors failed to respond; inspect the per-mirror cards below.'
+        : proxyState === 'error' ? `Refresh attempt failed. Last known values are retained: USD ${formatNumber(price.usd_toman)} Toman · 18K gold ${formatNumber(price.gold18k_toman)} Toman/g.`
+          : `USD ${formatNumber(price.usd_toman)} Toman · 18K gold ${formatNumber(price.gold18k_toman)} Toman/g.`;
+    items.push(healthCard('PySmartHome repository market snapshot / local cache', repoState, repoDetail,
+      `Last published: ${price.updated_at ? formatRelative(price.updated_at) : '—'} · source time: ${price.source_timestamp || '—'} · last attempt: ${diag.market_last_attempt_at ? formatRelative(diag.market_last_attempt_at) : '—'} · cache age: ${diag.market_proxy_age_seconds == null ? '—' : formatDuration(diag.market_proxy_age_seconds)} · failed refreshes: ${formatNumber(diag.market_consecutive_failures || 0)}`));
+
+    const auditError = sync.last_full_audit_error || '';
+    const auditAt = diag.last_full_audit_at || sync.last_full_audit_at;
+    const auditState = auditError ? 'error' : auditAt ? 'healthy' : 'unknown';
+    items.push(healthCard('Weekly history integrity audit', auditState,
+      auditError || (auditAt ? `Last full local ↔ GitHub reconciliation completed ${formatRelative(auditAt)}.` : 'The first full-history audit is scheduled seven days after server startup.'),
+      `Next scheduled check: ${diag.next_full_audit_at ? formatRelative(diag.next_full_audit_at) : 'not scheduled'} · interval: 7 days`));
+
+    const disk = diag.disk || {};
+    const freeGb = Number.isFinite(Number(disk.free_bytes)) ? Number(disk.free_bytes) / (1024 ** 3) : null;
+    items.push(healthCard('Local PC service and data storage', freeGb === null ? 'unknown' : freeGb < 1 ? 'warning' : 'healthy',
+      `HTTP service uptime ${formatDuration(diag.uptime_seconds)} · ${formatNumber(diag.data_file_count)} data files · ${freeGb === null ? 'disk space unavailable' : `${freeGb.toFixed(1)} GB free`}.`,
+      `Last sensor poll: ${diag.last_poll ? formatRelative(diag.last_poll) : 'not recorded'} · data size: ${formatBytes(diag.data_bytes || 0)}`));
+
+    const action = state.githubActionsHealth;
+    items.push(healthCard('GitHub Actions · price updater', action ? action.state : 'unknown',
+      action ? action.detail : 'The public workflow status has not been checked yet.',
+      action ? `Run #${action.runNumber || '—'} · ${action.updatedAt ? formatRelative(action.updatedAt) : '—'}` : 'Workflow: update-market-snapshot.yml', action?.url || ''));
+
+    const devices = diag.market_devices || {};
+    for (const board of ['esp32_1','esp32_s3']) {
+      const device = devices[board] || {};
+      const deviceState = device.last_state || 'unknown';
+      const title = `${device.name || (board === 'esp32_1' ? 'Room 1' : 'Room 2')} · price delivery`;
+      const detail = deviceState === 'unavailable'
+        ? `Last price request failed: ${device.last_error || 'the local price cache was unavailable.'}`
+        : device.last_served_at
+          ? `Last delivery: USD ${formatNumber(device.last_usd_toman)} Toman · 18K gold ${formatNumber(device.last_gold18k_toman)} Toman/g.`
+          : 'No price request has been recorded from this board yet.';
+      items.push(healthCard(title, deviceState, detail,
+        `Requests: ${formatNumber(device.requests || 0)} · successful responses: ${formatNumber(device.successes || 0)} · last request: ${device.last_request_at ? formatRelative(device.last_request_at) : '—'} · last response: ${device.last_served_at ? formatRelative(device.last_served_at) : '—'} · last fresh: ${device.last_fresh_at ? formatRelative(device.last_fresh_at) : '—'} · stale: ${formatNumber(device.stale_responses || 0)} · failures: ${formatNumber(device.failures || 0)}`));
+    }
+
+    for (const row of checks) {
+      const checked = row.checked_at ? formatRelative(row.checked_at) : 'not checked';
+      const age = row.source_age_seconds == null ? 'age unknown' : `source age ${formatDuration(row.source_age_seconds)}`;
+      items.push(healthCard(`Price mirror · ${row.source || 'unknown source'}`, row.state || 'unknown',
+        row.detail || 'No response detail was returned.',
+        `${checked} · ${age} · timestamp: ${row.source_timestamp || '—'}`));
+    }
+    renderHealthCards(items);
+  }
+
+  function renderPublicComponentHealth() {
+    if (state.mode !== 'public') return;
+    const items = [];
+    const nodes = state.dashboard?.nodes || {};
+    for (const [board, title] of [['esp32_1','Room 1 · Hub'],['esp32_s3','Room 2 · Sensor S3']]) {
+      const node = nodes[board] || {};
+      const sampleTime = Date.parse(node.last_seen || '');
+      const sampleAge = Number.isFinite(sampleTime) ? (Date.now() - sampleTime) / 1000 : Infinity;
+      const sampleStale = !Number.isFinite(sampleAge) || sampleAge < -60 || sampleAge > CONFIG.publicSnapshotStaleSeconds;
+      const online = Boolean(node.online) && !sampleStale;
+      items.push(healthCard(title, online ? 'healthy' : sampleStale ? 'stale' : 'offline',
+        `${formatNumber(node.temperature,1)} °C · ${formatNumber(node.humidity,1)}% humidity · ${formatNumber(node.latency_ms)} ms recorded latency`,
+        `Last published sample: ${node.last_seen ? formatRelative(node.last_seen) : '—'} · samples in status: ${formatNumber(node.samples || 0)}`));
+    }
+    const server = state.dashboard?.server || {};
+    const syncTime = server.last_successful_sync_at || server.last_publish || server.last_sync_attempt_at;
+    const syncError = server.last_sync_error || '';
+    const syncState = server.publish_ok === true && !syncError ? 'healthy' : syncError ? 'degraded' : 'unknown';
+    const syncResult = server.last_sync_result || {};
+    items.push(healthCard('PC → PySmartHome GitHub publication', syncState,
+      syncError ? `Last reported sync detail: ${syncError}` : `Latest published server snapshot: ${server.snapshot_created_at || state.dashboard?.generated_at || 'unknown'}.`,
+      `Last attempt: ${server.last_sync_attempt_at ? formatRelative(server.last_sync_attempt_at) : '—'} · confirmed: ${syncTime ? formatRelative(syncTime) : '—'} · uploaded ${syncResult.uploaded || 0} / downloaded ${syncResult.downloaded || 0} / merged ${syncResult.merged || 0}`));
+
+    const liveArz = state.arzPulseLiveHealth;
+    items.push(healthCard('ArzPulse live source repository', liveArz?.state || 'unknown',
+      liveArz?.detail || 'Waiting for a direct, read-only check of ArzPulse latest.json.',
+      `Checked: ${liveArz?.checkedAt ? formatRelative(liveArz.checkedAt) : '—'} · source timestamp: ${liveArz?.sourceTime || '—'} · age: ${liveArz?.ageSeconds == null ? '—' : formatDuration(liveArz.ageSeconds)}`,
+      'https://github.com/mehrdadmb2/ArzPulse'));
+
+    const md = state.publicMarketDetails;
+    if (md) {
+      const sourceName = String(md.status?.source || 'ArzPulse');
+      const sourceState = md.clockSkew ? 'error' : md.stale ? 'stale' : 'fresh';
+      items.push(healthCard('ArzPulse timestamp embedded in PySmartHome snapshot', sourceState,
+        md.stale ? 'The repository contains valid last-known prices, but ArzPulse source timestamp is old or marked stale.' : 'The published source timestamp is within the expected freshness window.',
+        `Source: ${sourceName} · timestamp: ${md.sourceTime || '—'} · age: ${md.ageSeconds == null ? '—' : formatDuration(md.ageSeconds)}`));
+      const match = md.repoConsistent;
+      items.push(healthCard('PySmartHome repository price files', !match ? 'error' : md.stale ? 'stale' : 'healthy',
+        `USD ${formatNumber(md.market?.usd_toman)} Toman · 18K gold ${formatNumber(md.market?.gold18k_toman)} Toman/g. ${match ? 'All four market JSON files agree.' : md.repoIssues.join('; ')} `,
+        `Checked: market/esp32.json · status.json · currencies/usd.json · metals/gold_18k_1g.json · generated: ${md.status?.generated_at || md.market?.updated_at || '—'}`));
+    } else {
+      items.push(healthCard('ArzPulse / repository price files', 'unknown', 'Waiting to download and validate market/esp32.json and market/status.json.'));
+    }
+
+    const action = state.githubActionsHealth;
+    items.push(healthCard('GitHub Actions · update-market-snapshot', action ? action.state : 'unknown',
+      action ? action.detail : 'The latest public workflow run has not been checked yet.',
+      action ? `Run #${action.runNumber || '—'} · ${action.updatedAt ? formatRelative(action.updatedAt) : '—'}` : 'Public GitHub workflow status', action?.url || ''));
+    items.push(healthCard('Local PC market proxy → ESP32 devices', 'not_observable',
+      'GitHub Pages is read-only and cannot see the running PC process or private LAN device requests. Open the dashboard on the PC for per-device delivery timestamps and errors.'));
+    renderHealthCards(items);
+  }
+
+  async function refreshGithubActionsHealth(force = false) {
+    const now = Date.now();
+    if (!force && now - state.githubActionsCheckedAt < 5 * 60 * 1000) return;
+    state.githubActionsCheckedAt = now;
+    const endpoint = 'https://api.github.com/repos/mehrdadmb2/PySmartHome-PC/actions/workflows/update-market-snapshot.yml/runs?per_page=1';
+    try {
+      const response = await fetchWithTimeout(endpoint, { headers: { Accept: 'application/vnd.github+json' } }, 6500);
+      if (!response.ok) throw new Error(`GitHub API HTTP ${response.status}`);
+      const payload = await response.json();
+      const run = Array.isArray(payload.workflow_runs) ? payload.workflow_runs[0] : null;
+      if (!run) throw new Error('No workflow runs are visible');
+      let failedStep = '';
+      if (run.conclusion === 'failure' && run.id) {
+        try {
+          const jobsResponse = await fetchWithTimeout(`https://api.github.com/repos/mehrdadmb2/PySmartHome-PC/actions/runs/${run.id}/jobs?per_page=10`, { headers: { Accept: 'application/vnd.github+json' } }, 5000);
+          if (jobsResponse.ok) {
+            const jobsPayload = await jobsResponse.json();
+            const failedJob = (jobsPayload.jobs || []).find(job => job.conclusion === 'failure');
+            const failed = (failedJob?.steps || []).find(step => step.conclusion === 'failure');
+            failedStep = failed?.name || failedJob?.name || '';
+          }
+        } catch (_) {}
+      }
+      const stateLabel = run.status === 'in_progress' || run.status === 'queued'
+        ? 'running' : run.conclusion === 'success' ? 'healthy' : run.conclusion === 'failure' || run.conclusion === 'cancelled' ? 'failed' : 'unknown';
+      const detail = run.status === 'in_progress' || run.status === 'queued'
+        ? `Workflow is ${run.status}.` : run.conclusion === 'success'
+          ? `Last run completed successfully (${run.event || 'unknown trigger'}).`
+          : `Last run ${run.conclusion || run.status || 'unknown'}.${failedStep ? ` Failed step: ${failedStep}.` : ''}`;
+      state.githubActionsHealth = { state: stateLabel, detail, runNumber: run.run_number, updatedAt: run.updated_at || run.created_at, url: run.html_url };
+    } catch (error) {
+      // A GitHub API rate limit/network block is an observability limitation, not proof the Action failed.
+      state.githubActionsHealth = { state: 'unknown', detail: `Workflow status could not be verified from the public GitHub API (${error.message}).`, url: 'https://github.com/mehrdadmb2/PySmartHome-PC/actions/workflows/update-market-snapshot.yml' };
+    }
+    if (state.mode === 'local' && state.localHealthContext) renderLocalComponentHealth(state.localHealthContext.diag, state.localHealthContext.nodes);
+    if (state.mode === 'public') renderPublicComponentHealth();
   }
 
   async function refreshServerLogs() {
@@ -1093,7 +1346,7 @@
     for (const row of state.logs) {
       const categoryKey = String(row.category || '').toLowerCase();
       if (categoryKey === 'poll') counts.poll++;
-      else if (categoryKey === 'market' && /Market snapshot (served|unavailable)/i.test(String(row.message || ''))) counts.market++;
+      else if (categoryKey === 'market' && /(received .* prices|prices received|prices unavailable|price refresh failed|prices updated)/i.test(String(row.message || ''))) counts.market++;
       else if (categoryKey === 'sync' || categoryKey === 'audit') counts.sync++;
     }
     setText('log-count-poll', formatNumber(counts.poll));
@@ -1281,13 +1534,19 @@
     try {
       if (state.mode !== 'local') {
         const stamp = Date.now();
-        const [marketResponse, statusResponse] = await Promise.all([
+        const [marketResponse, statusResponse, usdResponse, goldResponse, arzProbe] = await Promise.all([
           fetchWithTimeout(`market/esp32.json?cb=${stamp}`, { cache: 'no-store' }, 5000),
           fetchWithTimeout(`market/status.json?cb=${stamp}`, { cache: 'no-store' }, 5000),
+          fetchWithTimeout(`market/currencies/usd.json?cb=${stamp}`, { cache: 'no-store' }, 5000),
+          fetchWithTimeout(`market/metals/gold_18k_1g.json?cb=${stamp}`, { cache: 'no-store' }, 5000),
+          probeArzPulseLatest(stamp),
         ]);
+        state.arzPulseLiveHealth = arzProbe;
         if (!marketResponse.ok) throw new Error(`market/esp32.json HTTP ${marketResponse.status}`);
         const market = await marketResponse.json();
         const status = statusResponse.ok ? await statusResponse.json() : {};
+        const usdAsset = usdResponse.ok ? await usdResponse.json() : null;
+        const goldAsset = goldResponse.ok ? await goldResponse.json() : null;
         const sourceTime = market.source_timestamp || status.source_timestamp || market.updated_at || status.generated_at;
         const parsed = sourceTime ? Date.parse(sourceTime) : NaN;
         const age = Number.isFinite(parsed) ? Math.floor((Date.now() - parsed) / 1000) : Infinity;
@@ -1295,6 +1554,18 @@
         const stale = clockSkew || age < 0 || age > 1200 || market.usd_stale === true || market.gold_stale === true || status.ok === false;
         const health = { state: stale ? (clockSkew ? 'clock-skew' : 'stale') : 'fresh', ageSeconds: Number.isFinite(age) ? Math.max(0, age) : null };
         state.marketPublicHealth = health;
+        const repoIssues = [];
+        if (status.ok === false) repoIssues.push('market/status.json marks the snapshot structurally invalid');
+        if (status.source_timestamp !== market.source_timestamp) repoIssues.push('status.json timestamp differs from esp32.json');
+        if (!Number.isFinite(Number(market.usd_toman)) || !Number.isFinite(Number(market.gold18k_toman))) repoIssues.push('compact ESP32 prices are invalid');
+        if (!usdAsset) repoIssues.push('market/currencies/usd.json is missing or unreadable');
+        else if (Number(usdAsset.value_toman) !== Number(market.usd_toman) || usdAsset.source_timestamp !== market.source_timestamp) repoIssues.push('USD detail does not match compact snapshot');
+        if (!goldAsset) repoIssues.push('market/metals/gold_18k_1g.json is missing or unreadable');
+        else if (Number(goldAsset.value_toman) !== Number(market.gold18k_toman) || goldAsset.source_timestamp !== market.source_timestamp) repoIssues.push('gold detail does not match compact snapshot');
+        if (status.fresh !== undefined && status.fresh !== !(market.usd_stale || market.gold_stale)) repoIssues.push('status freshness flag conflicts with compact snapshot');
+        const repoConsistent = repoIssues.length === 0;
+        state.publicMarketDetails = { market, status, usdAsset, goldAsset, sourceTime, ageSeconds: Number.isFinite(age) ? Math.max(0, age) : null, stale, clockSkew, repoConsistent, repoIssues };
+        renderPublicComponentHealth();
         if (badge) { badge.textContent = clockSkew ? 'CLOCK SKEW' : stale ? 'STALE / DEGRADED' : 'FRESH SNAPSHOT'; badge.dataset.state = stale ? 'stale' : 'live'; }
         setText('market-usd', market?.usd_toman != null ? formatNumber(market.usd_toman) + ' T' : '--');
         setText('market-gold', market?.gold18k_toman != null ? formatNumber(market.gold18k_toman) + ' T' : '--');
@@ -1305,16 +1576,21 @@
         marketNextRefreshAt = Date.now() + 300000;
         setText('market-next', '5-minute safety refresh');
         setText('market-last', `Published: ${status.generated_at ? formatRelative(status.generated_at) : market.updated_at ? formatRelative(market.updated_at) : '--'}`);
-        setText('market-detail', `GitHub Pages read-only snapshot • source time: ${sourceTime || 'unknown'} • generated: ${status.generated_at || market.updated_at || 'unknown'} • ${stale ? 'Do not treat these prices as live.' : 'Source age is within the 20-minute acceptance window.'}`);
+        setText('market-detail', `GitHub Pages read-only snapshot • source time: ${sourceTime || 'unknown'} • generated: ${status.generated_at || market.updated_at || 'unknown'} • ${stale ? 'Last-known prices are still shown; freshness is degraded.' : 'Source age is within the 20-minute acceptance window.'}`);
         return;
       }
 
-      const [diagResponse, marketResponse] = await Promise.all([
+      const [diagResponse, marketResponse, arzProbe] = await Promise.all([
         fetchWithTimeout('/api/diagnostics', {}, 4000),
         fetchWithTimeout('/api/market', {}, 4000),
+        probeArzPulseLatest(Date.now()),
       ]);
+      state.arzPulseLiveHealth = arzProbe;
       const diag = await safeJson(diagResponse);
       const market = marketResponse.ok ? await marketResponse.json() : null;
+      state.diagnostics = diag;
+      state.localHealthContext = { diag, nodes: state.dashboard?.nodes || {} };
+      renderLocalComponentHealth(diag, state.dashboard?.nodes || {});
       const ready = Boolean(diag.market_proxy_ready && market);
       const sourceTime = market?.source_timestamp || diag.market_source_timestamp || market?.updated_at;
       const parsed = sourceTime ? Date.parse(sourceTime) : NaN;
@@ -1358,7 +1634,7 @@
     if ($('admin-key')) $('admin-key').value = sessionStorage.getItem('psh-admin-key') || '';
     registerServiceWorker();
     await refreshDashboard();
-    await Promise.all([refreshOutage(),renderChart(),refreshSyncStatus(),refreshMarketPanel(),refreshOperationsStatus(),refreshServerLogs()]);
+    await Promise.all([refreshOutage(),renderChart(),refreshSyncStatus(),refreshMarketPanel(),refreshOperationsStatus(),refreshServerLogs(),refreshGithubActionsHealth(true)]);
     if (state.mode === 'local') await refreshFiles();
     setInterval(refreshDashboard,CONFIG.refreshMs);
     setInterval(refreshOutage,60000);
@@ -1367,6 +1643,7 @@
     setInterval(refreshMarketPanel,15000);
     setInterval(refreshOperationsStatus,10000);
     setInterval(refreshServerLogs,3000);
+    setInterval(() => refreshGithubActionsHealth(true),5*60*1000);
     setInterval(tickMarketCountdown,1000);
   }
 

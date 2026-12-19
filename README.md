@@ -76,19 +76,17 @@ The project intentionally separates sensor firmware from the dashboard and serve
 - **Static-site compatible:** the public dashboard reads committed files and does not need a GitHub token in browser code.
 - **Extendable:** the JSON sensor endpoint is intentionally simple and the API/data formats are documented.
 
-## Latest runtime update (4.8.0)
+## Latest runtime update (4.9.0)
 
-- Sensor collection runs every **10 seconds**. The server log records successful sensor reads and poll errors.
-- GitHub active-day publication runs every **5 minutes**. It reads only today's existing ESP32 CSV files, `status.json`, and the manifest; it does not recursively enumerate the repository, inspect historical CSV contents, or scan the local `data/` directory. Historical manifest entries are carried forward without revalidation and the existing Git `data/` subtree is preserved. A failed or unverified transaction never advances the successful-sync clock.
-- A full two-way local/GitHub history reconciliation runs **once every 7 days** when the PC is online. If GitHub credentials are absent, the PC falls back to a local offline audit. A separate repository-side GitHub Action also validates/recovers the committed history every Sunday at 00:17 UTC and can be started manually with `workflow_dispatch`. If a valid full-history manifest is missing, the fast path leaves it untouched rather than publishing an incomplete replacement.
-- GitHub Pages checks the age of the **last confirmed publish marker** and the newest sensor sample independently. Missing timestamps, stale samples, and future/clock-skewed timestamps are shown as unverified, delayed, or stale instead of being presented as fresh. Data fetches use unique query keys to avoid serving an old cached CSV/JSON copy.
-- A future-dated `status.json` is rejected by the reconciliation layer, so an old timestamp cannot win the status-file merge over a current snapshot. If the remote status file is corrupt and no manifest backup exists, a valid local status file is preserved rather than discarded.
-- The weekly worker performs full local↔GitHub reconciliation when connected and a local-only audit when credentials are unavailable. Sensor writes, five-minute active-day sync, market refresh, and weekly full-history work are separate workers.
-- ESP32 `/api/market` requests are logged individually, including stale-cache and unavailable-cache responses. The server-log console groups sensor, market, sync, and audit events and supports filtering and CSV export.
-- Market freshness is measured from the upstream ArzPulse `source_timestamp`, never from the time the PC or GitHub Action downloaded the file. A stale primary PySmartHome snapshot is rejected and the PC continues to ArzPulse fallback origins. The GitHub market workflow has a five-minute safety schedule plus event-driven dispatch; GitHub Pages displays the compact prices and source age instead of an empty local-only panel.
-- When applying an update to an existing installation, retain its `data/`, `.env`, and `config.txt` files. The release overlay deliberately excludes personal credentials and live data.
+- The live server console is intentionally concise after startup: it keeps the 10-second sensor readings, one result per five-minute GitHub sync, market refresh values, and the price-delivery result for each ESP32. Internal Git API preparation, mirror parsing details, reconciliation progress, and stack traces are not printed as routine events.
+- The Operations dashboard has a component-by-component health panel. On the local PC it reports each sensor's last sample, sensor latency and failures; PC-to-GitHub sync attempt/result and transaction counts; weekly history audit; local disk/storage; each market mirror; PySmartHome market snapshot/cache; GitHub Actions' last run and failed step; and the last price response received by each ESP32 with values and timestamps.
+- GitHub Pages exposes public evidence only: published sensor freshness, the last published PC-to-repository sync summary, all market JSON artifact consistency, source timestamp freshness, and the latest public GitHub Actions run. Private LAN delivery and live PC cache state are explicitly marked as not observable from static Pages.
+- A valid price document with an old ArzPulse `source_timestamp` is no longer treated as a failed download. If no fresher mirror is available, the PC caches and serves the last known USD and 18K gold values with a stale marker and HTTP 200; it does not pretend the prices are fresh. A malformed/unreachable source remains a true fetch failure and its detailed cause appears in the health panel.
+- The scheduled GitHub market workflow still refuses to publish upstream-stale prices as fresh. When ArzPulse has not updated, its Action can fail while the old committed values remain available and visibly marked stale. The Pages health panel separately shows ArzPulse freshness, repository-file consistency, and the Action result so the failing layer can be identified.
+- The market health diagnostics inspect `market/esp32.json`, `market/status.json`, `market/currencies/usd.json`, and `market/metals/gold_18k_1g.json` and compare values/timestamps instead of relying on the compact file alone.
+- Existing 10-second sensor collection, five-minute active-day GitHub sync, and seven-day full history reconciliation remain unchanged. The update overlay does not include local `data/`, `.env`, or `config.txt` files.
 
-See [the Persian 4.8.0 upgrade guide](UPDATE_4.8.0_FA.md) for safe upgrade steps.
+See [the Persian 4.9.0 upgrade guide](UPDATE_4.9.0_FA.md) for safe upgrade steps.
 
 ## Capabilities
 

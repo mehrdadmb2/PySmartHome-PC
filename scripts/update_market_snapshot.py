@@ -29,7 +29,7 @@ SOURCE_URLS = (
     "https://mehrdadmb2.github.io/ArzPulse/data/latest.json",
 )
 MAX_SOURCE_AGE = timedelta(minutes=20)
-USER_AGENT = "PySmartHome-PC-MarketSnapshot/4.7.0 (+https://github.com/mehrdadmb2/PySmartHome-PC)"
+USER_AGENT = "PySmartHome-PC-MarketSnapshot/4.9.0 (+https://github.com/mehrdadmb2/PySmartHome-PC)"
 
 
 def parse_timestamp(value: Any) -> datetime | None:
@@ -138,13 +138,19 @@ def build_outputs(payload: dict[str, Any], now: datetime | None = None) -> dict[
         "usd_stale": dollar_stale,
         "gold_stale": gold_stale,
     }
+    source_age_seconds = max(0, int((current - source_datetime).total_seconds()))
     status = {
         "schema": 1,
+        # `ok` means a structurally valid snapshot was generated. `fresh` is
+        # separate so an old upstream timestamp is not misreported as missing data.
         "ok": True,
+        "fresh": not (dollar_stale or gold_stale),
+        "source_stale": source_too_old,
         "source": "ArzPulse",
         "generated_at": generated_at,
         "source_timestamp": source_timestamp,
-        "source_age_seconds": max(0, int((current - source_datetime).total_seconds())),
+        "source_age_seconds": source_age_seconds,
+        "asset_states": {"USD": "stale" if dollar_stale else "fresh", "GOLD_18K_1G": "stale" if gold_stale else "fresh"},
         "assets": ["USD", "GOLD_18K_1G"],
         "esp32_snapshot_bytes": len(compact_json(esp32)),
     }

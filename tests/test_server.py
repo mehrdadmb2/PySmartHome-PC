@@ -20,7 +20,7 @@ def test_health_has_version_and_timezone(client):
     data = response.get_json()
     assert data["ok"] is True
     assert data["timezone"] == "Asia/Tehran"
-    assert data["version"] == "4.8.0"
+    assert data["version"] == "4.9.0"
 
 
 def test_sensor_payload_accepts_supported_firmware_keys():
@@ -269,7 +269,85 @@ def test_market_refresh_keeps_last_good_cache_on_failure(monkeypatch):
     monkeypatch.setattr(server.requests, "get", fail_request)
     assert server.refresh_market_snapshot_once() is False
     assert server.market_snapshot == old_payload
-    assert "simulated timeout" in server.market_snapshot_error
+    assert "No valid price source responded" in server.market_snapshot_error
+    assert any("simulated timeout" in item["detail"] for item in server.market_source_checks)
+
+
+def test_market_refresh_accepts_valid_stale_repository_prices_and_marks_them_stale(monkeypatch, tmp_path):
+    import json
+    old_time = server.dt.datetime.now(server.dt.timezone.utc) - server.dt.timedelta(hours=3)
+    payload = {
+        "v": 1,
+        "updated_at": server.dt.datetime.now(server.dt.timezone.utc).isoformat().replace("+00:00", "Z"),
+        "source_timestamp": old_time.isoformat().replace("+00:00", "Z"),
+        "usd_toman": 291_993,
+        "gold18k_toman": 25_783_573,
+        "usd_stale": False,
+        "gold_stale": False,
+    }
+    raw = json.dumps(payload).encode("utf-8")
+
+    class FakeResponse:
+        def __init__(self):
+            self.headers = {"Content-Length": str(len(raw))}
+            self.raw = io.BytesIO(raw)
+        def __enter__(self): return self
+        def __exit__(self, *_args): return False
+        def raise_for_status(self): return None
+
+    monkeypatch.setattr(server, "MARKET_SOURCE_URLS", ["https://raw.githubusercontent.com/mehrdadmb2/PySmartHome-PC/main/market/esp32.json"])
+    monkeypatch.setattr(server.requests, "get", lambda *args, **kwargs: FakeResponse())
+    monkeypatch.setattr(server, "MARKET_CACHE_FILE", tmp_path / "market_cache.json")
+
+    assert server.refresh_market_snapshot_once() is True
+    assert server.market_snapshot["usd_toman"] == 291_993
+    assert server.market_snapshot["gold18k_toman"] == 25_783_573
+    assert server.market_snapshot["usd_stale"] is True
+    assert server.market_snapshot["gold_stale"] is True
+    assert server.market_last_result_state == "stale"
+    assert server.market_consecutive_failures == 0
+    assert server.market_source_checks[0]["state"] == "stale"
+    assert server.MARKET_CACHE_FILE.is_file()
+
+
+def test_quiet_runtime_filter_hides_sync_internals_but_keeps_user_events():
+    import logging
+    hidden = logging.LogRecord("pysmarthome", logging.INFO, "server.py", 1, "Preparing repository transaction", (), None)
+    hidden.category = "SYNC"
+    visible = logging.LogRecord("pysmarthome", logging.INFO, "server.py", 1, "GitHub sync successful • 2 daily sensor file(s)", (), None)
+    visible.category = "SYNC"
+    poll = logging.LogRecord("pysmarthome", logging.INFO, "server.py", 1, "Room 1 → 25.8°C / 39%", (), None)
+    poll.category = "POLL"
+    warning = logging.LogRecord("pysmarthome", logging.WARNING, "server.py", 1, "GitHub sync failed", (), None)
+    warning.category = "SYNC"
+    audit_detail = logging.LogRecord("pysmarthome", logging.INFO, "sync_engine.py", 1, "Weekly full-history reconciliation starting", (), None)
+    audit_detail.category = "AUDIT"
+    assert server.quiet_runtime_filter.filter(hidden) is False
+    assert server.quiet_runtime_filter.filter(visible) is True
+    assert server.quiet_runtime_filter.filter(poll) is True
+    assert server.quiet_runtime_filter.filter(warning) is True
+    assert server.quiet_runtime_filter.filter(audit_detail) is False
+
+
+def test_market_endpoint_records_individual_board_stale_price_delivery(client, monkeypatch):
+    board = "esp32_1"
+    config = server.BOARDS[board]
+    board_ip = server.urlparse(config["url"]).hostname
+    old_time = server.dt.datetime.now(server.dt.timezone.utc) - server.dt.timedelta(hours=2)
+    payload = {
+        "v": 1, "updated_at": server.dt.datetime.now(server.dt.timezone.utc).isoformat().replace("+00:00", "Z"),
+        "source_timestamp": old_time.isoformat().replace("+00:00", "Z"),
+        "usd_toman": 291_993, "gold18k_toman": 25_783_573,
+        "usd_stale": True, "gold_stale": True,
+    }
+    monkeypatch.setattr(server, "market_snapshot", payload)
+    monkeypatch.setattr(server, "market_snapshot_fetched_at", server.time.time())
+    response = client.get("/api/market", headers={"User-Agent": "PySmartHome-PC/4.9.0 ESP32-market-client"}, environ_base={"REMOTE_ADDR": board_ip})
+    assert response.status_code == 200
+    assert response.get_json()["usd_toman"] == 291_993
+    assert server.market_device_health[board]["last_state"] == "stale"
+    assert server.market_device_health[board]["last_usd_toman"] == 291_993
+    assert server.market_device_health[board]["last_served_at"]
 
 
 def test_market_refresh_updates_cache_from_small_json(monkeypatch):
@@ -319,6 +397,10 @@ def test_diagnostics_exposes_required_worker_cadence_and_data_inventory(client, 
     assert payload["full_audit_interval_seconds"] == 604800
     assert payload["data_file_count"] >= 1
     assert payload["data_bytes"] >= sample.stat().st_size
+    assert "sensor_health" in payload and "esp32_1" in payload["sensor_health"]
+    assert "market_devices" in payload and "esp32_1" in payload["market_devices"]
+    assert "market_source_checks" in payload
+    assert "market_prices" in payload
 
 
 def test_server_logs_endpoint_returns_bounded_structured_events(client):
@@ -359,10 +441,10 @@ def test_esp32_market_fetch_is_recorded_in_server_log(client, monkeypatch):
     }
     monkeypatch.setattr(server, "market_snapshot", payload)
     monkeypatch.setattr(server, "market_snapshot_fetched_at", server.time.time())
-    response = client.get("/api/market", headers={"User-Agent": "PySmartHome-PC/4.8.0 ESP32-market-client"})
+    response = client.get("/api/market", headers={"User-Agent": "PySmartHome-PC/4.9.0 ESP32-market-client"})
     assert response.status_code == 200
     logs = client.get("/api/logs?after=0&limit=1000").get_json()["logs"]
-    assert any(row["category"] == "MARKET" and "Market snapshot served" in row["message"] for row in logs)
+    assert any(row["category"] == "MARKET" and "received fresh prices" in row["message"] for row in logs)
 
 
 def test_public_status_includes_separate_snapshot_and_sensor_cadence_metadata(client, tmp_path, monkeypatch):
@@ -390,23 +472,23 @@ def test_market_endpoint_logs_sensor_fetch_success(client, monkeypatch):
     monkeypatch.setattr(server, "market_snapshot", payload)
     monkeypatch.setattr(server, "market_snapshot_fetched_at", server.time.time())
     before = server.log_buffer.snapshot()["latest_id"]
-    response = client.get("/api/market", headers={"User-Agent": "PySmartHome-PC/4.8.0 ESP32-market-client"})
+    response = client.get("/api/market", headers={"User-Agent": "PySmartHome-PC/4.9.0 ESP32-market-client"})
     assert response.status_code == 200
     assert server.runtime["market_sensor_requests"] >= 1
     assert server.runtime["market_sensor_successes"] >= 1
     entries = server.log_buffer.snapshot(after_id=before)["logs"]
-    assert any("Market snapshot served fresh data" in item["message"] for item in entries)
+    assert any("received fresh prices" in item["message"] for item in entries)
 
 
 def test_market_endpoint_logs_sensor_fetch_when_cache_is_unavailable(client, monkeypatch):
     monkeypatch.setattr(server, "market_snapshot", None)
     monkeypatch.setattr(server, "market_snapshot_error", "source unavailable")
     before = server.log_buffer.snapshot()["latest_id"]
-    response = client.get("/api/market", headers={"User-Agent": "PySmartHome-PC/4.8.0 ESP32-market-client"})
+    response = client.get("/api/market", headers={"User-Agent": "PySmartHome-PC/4.9.0 ESP32-market-client"})
     assert response.status_code == 503
     assert server.runtime["market_sensor_failures"] >= 1
     entries = server.log_buffer.snapshot(after_id=before)["logs"]
-    assert any("Market snapshot unavailable to" in item["message"] for item in entries)
+    assert any("Prices unavailable to" in item["message"] for item in entries)
 
 
 def test_market_snapshot_uses_upstream_source_timestamp_not_download_time(monkeypatch):

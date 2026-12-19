@@ -96,7 +96,7 @@ class GitHubSyncEngine:
             "Accept": "application/vnd.github+json",
             "Authorization": f"Bearer {self.token}",
             "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "PySmartHome-PC/4.8.0",
+            "User-Agent": "PySmartHome-PC/4.9.0",
         }
 
     def _request(
@@ -325,7 +325,7 @@ class GitHubSyncEngine:
                 raise ValueError("unsupported manifest schema")
             return payload
         except (GitHubSyncError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
-            self.logger.warning("Remote sync manifest is unreadable; full content validation will be used: %s", exc)
+            self.logger.warning("Repository sync manifest is unreadable; full verification will be used", extra={"category": "SYNC"})
             return {}
 
     def _expected_backup(self, expected: dict[str, Any] | None) -> bytes | None:
@@ -382,7 +382,7 @@ class GitHubSyncEngine:
                 if local_raw is not None:
                     try:
                         validate_managed_file(name, local_raw)
-                        self.logger.warning("Remote %s failed validation; preserving the valid local copy", name)
+                        self.logger.warning("A repository data file failed validation; keeping the verified local copy", extra={"category": "SYNC"})
                         return local_raw
                     except ValueError:
                         pass
@@ -394,7 +394,7 @@ class GitHubSyncEngine:
                         return backup
                     except ValueError:
                         pass
-                self.logger.error("Remote %s is invalid and no valid local or verified backup exists", name)
+                self.logger.error("Repository data validation failed; no verified backup is available", extra={"category": "SYNC"})
                 return None
 
         # A file referenced by the last valid manifest may have been deleted
@@ -570,7 +570,7 @@ class GitHubSyncEngine:
                     os.fsync(handle.fileno())
                 os.replace(temporary, self.state_path)
         except OSError as exc:
-            self.logger.warning("Could not persist sync status: %s", exc)
+            self.logger.warning("Sync status could not be saved locally", extra={"category": "SYNC"})
 
     def status(self) -> dict[str, Any]:
         return self._load_state()
@@ -638,7 +638,7 @@ class GitHubSyncEngine:
                 "last_full_audit_duration_seconds": round(time.monotonic() - started, 2),
             })
             self._save_state(state)
-            self.logger.exception("7-day local data integrity audit failed")
+            self.logger.error("Weekly local data integrity audit failed; see the health panel", extra={"category": "AUDIT"})
             return {
                 "ok": False,
                 "files_checked": len(invalid),
@@ -797,7 +797,7 @@ class GitHubSyncEngine:
             scope_names.add("status.json")
             local_files, invalid_local, local_manifest = self._read_local_scope(scope_names)
             for bad_name, reason in invalid_local.items():
-                self.logger.warning("Selected local file %s failed validation; trying its verified GitHub copy • %s", bad_name, reason, extra={"category": "SYNC"})
+                self.logger.warning("A local sensor file needs recovery; checking its verified GitHub copy", extra={"category": "SYNC"})
 
             remote_manifest_meta, remote_manifest_raw = self._get_remote_scoped_file(MANIFEST_NAME)
             remote_manifest: dict[str, Any] = {}
@@ -811,7 +811,7 @@ class GitHubSyncEngine:
                         raise ValueError("unsupported manifest schema")
                 except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
                     remote_manifest_invalid = True
-                    self.logger.warning("Remote manifest is invalid; checking for a verified local baseline • %s", exc, extra={"category": "SYNC"})
+                    self.logger.warning("Repository manifest is invalid; checking the verified local baseline", extra={"category": "SYNC"})
             remote_entries = remote_manifest.get("files", {}) if isinstance(remote_manifest.get("files"), dict) else {}
             local_entries = local_manifest.get("files", {}) if isinstance(local_manifest.get("files"), dict) else {}
             # Preserve the complete last-known index as one opaque mapping. The
@@ -827,8 +827,8 @@ class GitHubSyncEngine:
             # weekly full-history action can rebuild it from all historical data.
             manifest_is_safe_to_update = bool(preserved_entries) or data_tree_sha is None
             if data_tree_sha and not manifest_is_safe_to_update:
-                self.logger.warning(
-                    "No verified full-history manifest available • fast sync will leave sync_manifest.json untouched; weekly recovery owns index rebuild",
+                self.logger.debug(
+                    "Fast sync is preserving the existing manifest; weekly recovery owns index rebuild",
                     extra={"category": "SYNC"},
                 )
             if remote_manifest_meta:
@@ -954,14 +954,14 @@ class GitHubSyncEngine:
                 "consecutive_failures": int(state.get("consecutive_failures", 0)) + 1,
             })
             self._save_state(state)
-            self.logger.error("GitHub active-day sync requires credential action: %s", exc, extra={"category": "SYNC"})
+            self.logger.error("GitHub sync needs a token or repository-permission update", extra={"category": "SYNC"})
             return {"ok": False, "error": str(exc), "auth_required": True, "error_kind": state["last_error_kind"], "state": state, **counts}
         except Exception as exc:
             state["last_error"] = str(exc)
             state["last_error_kind"] = "sync"
             state["consecutive_failures"] = int(state.get("consecutive_failures", 0)) + 1
             self._save_state(state)
-            self.logger.exception("GitHub active-day sync failed • %s", exc, extra={"category": "SYNC"})
+            self.logger.error("GitHub active-day sync failed; see the health panel for details", extra={"category": "SYNC"})
             return {"ok": False, "error": str(exc), "state": state, "scope": "active_day", "historical_files_inspected": 0, **counts}
 
     def sync_once(
@@ -975,8 +975,8 @@ class GitHubSyncEngine:
             if self._managed_name(name) and name.endswith(".csv")
         })
         if deep_audit:
-            self.logger.warning(
-                "Explicit full-history reconciliation started • this path is reserved for the weekly audit",
+            self.logger.debug(
+                "Explicit full-history reconciliation started",
                 extra={"category": "AUDIT"},
             )
             return self._sync_full_history_once(deep_audit=True, required_files=required_names)
@@ -1062,7 +1062,7 @@ class GitHubSyncEngine:
                         )
                     local_raw = local_files.get(name)
                     if local_raw is None and name in invalid_local:
-                        self.logger.warning("Local %s failed validation: %s", name, invalid_local[name])
+                        self.logger.warning("A local history file failed validation during weekly reconciliation", extra={"category": "AUDIT"})
                     remote_raw = self._remote_data_for(name, local_raw, remote_tree.get(name), expected_files.get(name))
                     if remote_raw is not None:
                         try:
@@ -1104,7 +1104,7 @@ class GitHubSyncEngine:
                 if final_invalid:
                     # Do not silently include invalid data in the manifest.
                     for bad_name, reason in final_invalid.items():
-                        self.logger.warning("Skipping invalid local %s from manifest: %s", bad_name, reason)
+                        self.logger.warning("An invalid local history entry was skipped during weekly reconciliation", extra={"category": "AUDIT"})
                 new_manifest = build_manifest(final_local, cached_manifest=self._load_local_manifest())
                 old_entries = expected_files if isinstance(expected_files, dict) else {}
                 if old_entries and old_entries == new_manifest.get("files", {}):
@@ -1147,7 +1147,7 @@ class GitHubSyncEngine:
                 except GitHubRefConflict:
                     if round_number >= self.max_ref_attempts:
                         raise
-                    self.logger.warning("GitHub branch changed; rebuilding complete sync plan (attempt %s/%s)", round_number + 1, self.max_ref_attempts)
+                    self.logger.debug("GitHub branch changed; rebuilding sync plan (attempt %s/%s)", round_number + 1, self.max_ref_attempts)
                     continue
 
             state.update({
@@ -1218,7 +1218,7 @@ class GitHubSyncEngine:
             except Exception:
                 pass
             self._save_state(state)
-            self.logger.error("GitHub sync requires credential action: %s", exc)
+            self.logger.error("GitHub sync needs a token or repository-permission update", extra={"category": "SYNC"})
             return {
                 "ok": False,
                 "error": str(exc),
@@ -1246,5 +1246,5 @@ class GitHubSyncEngine:
             except Exception:
                 pass
             self._save_state(state)
-            self.logger.error("Two-way GitHub sync failed: %s", exc)
+            self.logger.error("Full GitHub reconciliation failed; see the health panel for details", extra={"category": "AUDIT" if deep_audit else "SYNC"})
             return {"ok": False, "error": str(exc), "state": state, **counts}

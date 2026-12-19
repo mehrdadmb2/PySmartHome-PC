@@ -1,3 +1,12 @@
+## 4.9.0 - 2026-12-19
+
+- Simplified routine server logging. Startup details remain available at launch; the live stream now prioritizes sensor readings, one concise GitHub sync result, market values, and per-board price delivery. Routine sync internals and long traceback noise are removed from the live console.
+- Added local component-health diagnostics for both sensors, sync status and counts, weekly history audit, storage, market worker/cache, each market mirror, GitHub Actions workflow/failed step, and per-ESP32 market delivery values/timestamps.
+- Added GitHub Pages public diagnostics for sensor snapshot age, PC-to-repository publish evidence, all four market artifacts and their consistency, source freshness, and latest Actions status. Local-only runtime and LAN delivery are clearly labeled not observable.
+- Fixed stale price classification: structurally valid compact snapshots with old upstream timestamps are accepted as stale, stored and served as last-known values (HTTP 200), not rejected as failed downloads. Actual network/JSON/schema failures remain errors.
+- Added per-board counters and timestamps for requests, successful/stale deliveries, last values served, and failures.
+- Kept the weekly full-history reconciliation and five-minute sensor sync cadence unchanged.
+
 ## 4.8.0 - 2026-12-19
 
 ### Fundamental sync isolation

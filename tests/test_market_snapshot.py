@@ -144,3 +144,21 @@ def test_download_source_skips_stale_origin_and_uses_fresh_fallback(monkeypatch)
     result = updater.download_source()
     assert result["dollarPrice"] == fresh["dollarPrice"]
     assert calls == ["https://old.invalid/latest.json", "https://fresh.invalid/latest.json"]
+
+
+def test_status_distinguishes_valid_stale_snapshot_from_invalid_data():
+    now = datetime(2026, 11, 24, 12, 0, tzinfo=timezone.utc)
+    payload = {
+        "dollarPrice": 700_000_000,
+        "gold18K": 120_000_000,
+        "timestamp": (now - timedelta(hours=2)).isoformat(),
+        "derivedStale": {"dollar": False, "gold18K": False},
+    }
+
+    status = decode(build_outputs(payload, now=now), "market/status.json")
+
+    assert status["ok"] is True
+    assert status["fresh"] is False
+    assert status["source_stale"] is True
+    assert status["asset_states"] == {"USD": "stale", "GOLD_18K_1G": "stale"}
+    assert status["source_timestamp"] == (now - timedelta(hours=2)).isoformat().replace("+00:00", "Z")

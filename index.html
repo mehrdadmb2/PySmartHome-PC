@@ -17,7 +17,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Vazirmatn:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=4.8.0">
+  <link rel="stylesheet" href="style.css?v=4.9.0">
 </head>
 <body>
   <div class="app-shell" id="app-shell">
@@ -285,6 +285,15 @@
           <div class="log-console-foot"><span id="log-status">Waiting for log events…</span><div><button class="text-tool-button" id="log-clear-btn" type="button">Clear view</button><button class="text-tool-button" id="log-bottom-btn" type="button">Latest ↓</button></div></div>
         </div>
       </div>
+      <div class="component-health-panel">
+        <div class="subpanel-heading component-health-heading">
+          <div><span class="eyebrow">ROOT-CAUSE DIAGNOSTICS</span><h4>Component-by-component health</h4><p>Separate checks for sensors, ArzPulse, all repository price files, GitHub Actions and price delivery to each ESP32.</p></div>
+          <span class="subtle-counter" id="component-health-updated">Waiting for checks</span>
+        </div>
+        <div class="component-health-grid" id="component-health-grid" aria-live="polite">
+          <div class="component-health-empty">Collecting component health information…</div>
+        </div>
+      </div>
     </section>
 
     <section class="data-panel glass-panel" id="history">
@@ -334,7 +343,7 @@
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@2.2.0/dist/chartjs-plugin-zoom.min.js"></script>
   <script src="bg.js" defer></script>
-  <script src="app.js?v=4.8.0" defer></script>
+  <script src="app.js?v=4.9.0" defer></script>
   <script src="analytics-loader.js" defer></script>
 </body>
 </html>
