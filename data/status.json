@@ -1,8 +1,8 @@
 {
-  "generated_at": "2026-12-19T14:08:16+03:30",
+  "generated_at": "2026-12-19T14:13:15+03:30",
   "nodes": {
     "esp32_1": {
-      "consecutive_failures": 49,
+      "consecutive_failures": 79,
       "humidity": 35.7,
       "last_seen": "2026-12-19T14:00:00+03:30",
       "latency_ms": 31,
@@ -12,7 +12,7 @@
       "temperature": 24.0
     },
     "esp32_s3": {
-      "consecutive_failures": 49,
+      "consecutive_failures": 79,
       "humidity": 27.9,
       "last_seen": "2026-12-19T14:00:00+03:30",
       "latency_ms": 20,
@@ -28,30 +28,30 @@
     "active_day_files": {
       "esp32_1_2026-12-19.csv": {
         "rows": 5032,
-        "sha256": "b121c09edcdadf7822784e23147400258de2a307efc7ac7d2f8d6321a245e41f",
-        "size_bytes": 105721,
+        "sha256": "65645ac87b79445ba1d4fa2e3d4b8a9ec5e742bd23d2d2ef0cc63c6944845778",
+        "size_bytes": 105698,
         "valid": true
       },
       "esp32_s3_2026-12-19.csv": {
         "rows": 5032,
-        "sha256": "545ff20b28393058015f840c3ad60f19b009001eeb9155d3468f7ac4d37c9301",
-        "size_bytes": 105714,
+        "sha256": "758048ecd4b14c543226e8b7e394c93445d3b3146adba060e042b60104e47aa5",
+        "size_bytes": 105698,
         "valid": true
       }
     },
-    "last_poll": "2026-12-19T14:08:14+03:30",
-    "last_publish": "2026-12-19T14:03:21+03:30",
+    "last_poll": "2026-12-19T14:13:14+03:30",
+    "last_publish": "2026-12-19T14:12:51+03:30",
     "last_successful_sync_at": "2026-12-25T11:48:46Z",
-    "last_sync_attempt_at": "2026-12-19T14:08:15+03:30",
-    "last_sync_duration_seconds": 5.65,
+    "last_sync_attempt_at": "2026-12-19T14:13:15+03:30",
+    "last_sync_duration_seconds": 275.81,
     "last_sync_error": "GitHub request failed (GET git/ref/heads/main): HTTPSConnectionPool(host='api.github.com', port=443): Max retries exceeded with url: /repos/mehrdadmb2/PySmartHome-PC/git/ref/heads/main (Caused by NameResolutionError(\"HTTPSConnection(host='api.github.com', port=443): Failed to resolve 'api.github.com' ([Errno 11001] getaddrinfo failed)\"))",
     "poll_interval_seconds": 10,
-    "publish_attempt_at": "2026-12-19T14:08:15+03:30",
+    "publish_attempt_at": "2026-12-19T14:13:15+03:30",
     "publish_interval_seconds": 300,
-    "publish_ok": false,
-    "snapshot_created_at": "2026-12-19T14:08:16+03:30",
+    "publish_ok": true,
+    "snapshot_created_at": "2026-12-19T14:13:15+03:30",
     "sync_in_progress": true,
-    "uptime_seconds": 58837
+    "uptime_seconds": 59137
   },
   "thresholds": {
     "temperature_alert_c": 35.0
