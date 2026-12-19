@@ -1,9 +1,9 @@
-name: Daily data integrity and recovery
+name: Weekly data integrity and recovery
 
 on:
   schedule:
-    # Daily at 00:17 UTC (03:47 Asia/Tehran). GitHub may delay scheduled starts.
-    - cron: '17 0 * * *'
+    # Weekly on Sunday at 00:17 UTC (03:47 Asia/Tehran). Manual dispatch remains available.
+    - cron: '17 0 * * 0'
   workflow_dispatch:
 
 permissions:
@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   verify-and-repair:
-    name: Validate, restore and index data history
+    name: Weekly full-history validation and recovery
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
@@ -44,7 +44,7 @@ jobs:
             echo "Repository data is valid and the manifest is current."
             exit 0
           fi
-          git commit -m "data: daily integrity check and recovery [skip ci]"
+          git commit -m "data: weekly integrity check and recovery [skip ci]"
           for attempt in 1 2 3; do
             git fetch origin main
             if ! git rebase origin/main; then
@@ -57,7 +57,7 @@ jobs:
                 echo "Latest main already contains all valid repairs."
                 exit 0
               fi
-              git commit -m "data: daily integrity check and recovery [skip ci]"
+              git commit -m "data: weekly integrity check and recovery [skip ci]"
             fi
             if git push origin HEAD:main; then
               echo "Repository data reconciliation completed."
