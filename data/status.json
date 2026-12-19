@@ -1,25 +1,25 @@
 {
-  "generated_at": "2026-12-19T13:48:15+03:30",
+  "generated_at": "2026-12-19T13:53:15+03:30",
   "nodes": {
     "esp32_1": {
       "consecutive_failures": 0,
-      "humidity": 35.2,
-      "last_seen": "2026-12-19T13:48:10+03:30",
-      "latency_ms": 718,
+      "humidity": 34.9,
+      "last_seen": "2026-12-19T13:53:10+03:30",
+      "latency_ms": 52,
       "name": "Room 1 • Hub",
       "online": true,
-      "samples": 5757,
+      "samples": 5786,
       "temperature": 24.0
     },
     "esp32_s3": {
       "consecutive_failures": 0,
-      "humidity": 26.1,
-      "last_seen": "2026-12-19T13:48:12+03:30",
-      "latency_ms": 2250,
+      "humidity": 26.3,
+      "last_seen": "2026-12-19T13:53:10+03:30",
+      "latency_ms": 66,
       "name": "Room 2 • Sensor S3",
       "online": true,
-      "samples": 5755,
-      "temperature": 27.1
+      "samples": 5785,
+      "temperature": 27.2
     }
   },
   "schema_version": 6,
@@ -27,31 +27,31 @@
     "active_day": "2026-12-19",
     "active_day_files": {
       "esp32_1_2026-12-19.csv": {
-        "rows": 4962,
-        "sha256": "590c400395eabdb3f6a08609c307962ee5e0374a6571b340ed77c5f91198ce40",
-        "size_bytes": 104239,
+        "rows": 4991,
+        "sha256": "759a8961372a049593ac92a607befe38fb241c11f99626f284178e8fbcb6453a",
+        "size_bytes": 104848,
         "valid": true
       },
       "esp32_s3_2026-12-19.csv": {
-        "rows": 4961,
-        "sha256": "b745ec5d25b2ca8c052d98c8fdd8c287d5ebe7017dcaafe2f2fa0ddf982aa394",
-        "size_bytes": 104211,
+        "rows": 4991,
+        "sha256": "a3d63ced639ba860739d575d669bfcf937b80171215503946797570684c28392",
+        "size_bytes": 104841,
         "valid": true
       }
     },
-    "last_poll": "2026-12-19T13:48:12+03:30",
-    "last_publish": "2026-12-19T13:47:48+03:30",
+    "last_poll": "2026-12-19T13:53:10+03:30",
+    "last_publish": "2026-12-19T13:52:45+03:30",
     "last_successful_sync_at": "2026-12-25T11:48:46Z",
-    "last_sync_attempt_at": "2026-12-19T13:48:15+03:30",
-    "last_sync_duration_seconds": 272.82,
+    "last_sync_attempt_at": "2026-12-19T13:53:15+03:30",
+    "last_sync_duration_seconds": 270.04,
     "last_sync_error": "GitHub request failed (POST git/blobs): ('Connection aborted.', TimeoutError('The write operation timed out'))",
     "poll_interval_seconds": 10,
-    "publish_attempt_at": "2026-12-19T13:48:15+03:30",
+    "publish_attempt_at": "2026-12-19T13:53:15+03:30",
     "publish_interval_seconds": 300,
     "publish_ok": true,
-    "snapshot_created_at": "2026-12-19T13:48:15+03:30",
+    "snapshot_created_at": "2026-12-19T13:53:15+03:30",
     "sync_in_progress": true,
-    "uptime_seconds": 57637
+    "uptime_seconds": 57937
   },
   "thresholds": {
     "temperature_alert_c": 35.0
