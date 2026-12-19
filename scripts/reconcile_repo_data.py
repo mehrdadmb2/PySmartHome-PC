@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Daily repository-side validation and recovery of sensor history.
+"""Weekly repository-side validation and recovery of sensor history.
 
 This Action can reach GitHub, not a PC hidden behind a home router. It repairs
 the repository from its own last verified Git blobs. The local server performs
 the complementary operation: download repo-only/recoverable files and publish
-all local-only or appended records when the PC is online again.
+all local-only or appended records during its weekly full-history reconciliation when the PC is online.
 """
 from __future__ import annotations
 
@@ -117,7 +117,7 @@ def recover_file(name: str, current: bytes | None, expected: dict[str, Any] | No
 
     # Fast path for the normal scheduled run: hash match against the last
     # verified manifest means the file is unchanged, so do not parse millions
-    # of rows on every daily Action invocation.
+    # of rows on every weekly Action invocation.
     if current is not None and expected_hash and b"\x00" not in current:
         if hashlib.sha256(current).hexdigest() == expected_hash:
             return current

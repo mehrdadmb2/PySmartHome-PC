@@ -96,7 +96,7 @@ class GitHubSyncEngine:
             "Accept": "application/vnd.github+json",
             "Authorization": f"Bearer {self.token}",
             "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "PySmartHome-PC/4.7.0",
+            "User-Agent": "PySmartHome-PC/4.8.0",
         }
 
     def _request(
@@ -228,7 +228,7 @@ class GitHubSyncEngine:
     def _read_local_files(self, force_validate: bool = False) -> tuple[dict[str, bytes], dict[str, str]]:
         """Take a stable byte snapshot; never hold the sensor write lock while parsing.
 
-        Full 24-hour audits may parse large historical CSV files. Validation is
+        Full 7-day audits may parse large historical CSV files. Validation is
         intentionally outside ``io_lock`` so the ten-second sensor collector
         can continue appending new samples while an audit runs.
         """
@@ -433,10 +433,16 @@ class GitHubSyncEngine:
     ) -> str | None:
         desired = dict(files)
         desired[MANIFEST_NAME] = manifest_raw
-        changed: list[dict[str, str]] = []
         self._last_commit_paths = []
+
+        # This is the explicitly scheduled full-history path. Reconcile all
+        # changed blobs into the existing data subtree, never flatten paths at
+        # the repository root.
+        root_tree = self._request("GET", f"git/trees/{base_tree_sha}").json()
+        data_entry = next((item for item in root_tree.get("tree", []) if item.get("path") == "data" and item.get("type") == "tree"), None)
+        data_tree_sha = str(data_entry.get("sha")) if data_entry and data_entry.get("sha") else None
+        changed: list[dict[str, str]] = []
         for name, raw in sorted(desired.items()):
-            path = f"data/{name}"
             desired_sha = git_blob_sha(raw)
             current_item = remote_tree.get(name)
             if current_item and current_item.get("sha") == desired_sha:
@@ -448,32 +454,36 @@ class GitHubSyncEngine:
             blob_sha = blob.get("sha")
             if not blob_sha:
                 raise GitHubSyncError(f"GitHub did not return a blob SHA for {name}")
-            changed.append({"path": path, "mode": "100644", "type": "blob", "sha": blob_sha})
+            changed.append({"path": name, "mode": "100644", "type": "blob", "sha": blob_sha})
 
         if not changed:
             return None
 
-        self._last_commit_paths = [item["path"][5:] for item in changed if item.get("path", "").startswith("data/")]
-        tree = self._request("POST", "git/trees", {
+        self._last_commit_paths = [item["path"] for item in changed]
+        subtree_payload: dict[str, Any] = {"tree": changed}
+        if data_tree_sha:
+            subtree_payload["base_tree"] = data_tree_sha
+        new_data_tree_sha = self._request("POST", "git/trees", subtree_payload).json().get("sha")
+        if not new_data_tree_sha:
+            raise GitHubSyncError("GitHub did not return the reconciled data subtree SHA")
+        new_root_tree_sha = self._request("POST", "git/trees", {
             "base_tree": base_tree_sha,
-            "tree": changed,
-        }).json()
-        tree_sha = tree.get("sha")
-        if not tree_sha:
-            raise GitHubSyncError("GitHub did not return the new tree SHA")
-        commit = self._request("POST", "git/commits", {
-            "message": "data: reconcile local and GitHub sensor history",
-            "tree": tree_sha,
+            "tree": [{"path": "data", "mode": "040000", "type": "tree", "sha": new_data_tree_sha}],
+        }).json().get("sha")
+        if not new_root_tree_sha:
+            raise GitHubSyncError("GitHub did not return the reconciled root tree SHA")
+        commit_sha = self._request("POST", "git/commits", {
+            "message": "data: weekly full-history reconciliation",
+            "tree": new_root_tree_sha,
             "parents": [head_sha],
-        }).json()
-        commit_sha = commit.get("sha")
+        }).json().get("sha")
         if not commit_sha:
-            raise GitHubSyncError("GitHub did not return the new commit SHA")
+            raise GitHubSyncError("GitHub did not return the reconciliation commit SHA")
         self._request("PATCH", f"git/refs/heads/{quote(self.branch, safe='')}", {
             "sha": commit_sha,
             "force": False,
         })
-        return commit_sha
+        return str(commit_sha)
 
     def _token_fingerprint(self) -> str | None:
         if not self.token:
@@ -530,7 +540,7 @@ class GitHubSyncEngine:
                     pass
 
                 merged = {**current, **value}
-                # Sync and the independent 24-hour auditor may finish close
+                # Sync and the independent 7-day auditor may finish close
                 # together. Preserve whichever operation has the newer marker
                 # so a stale in-memory snapshot cannot erase the other result.
                 groups = (
@@ -609,12 +619,12 @@ class GitHubSyncEngine:
             }
             if invalid:
                 self.logger.warning(
-                    "24-hour local data integrity audit completed with %s issue(s) across %s files",
+                    "7-day local data integrity audit completed with %s issue(s) across %s files",
                     len(invalid), checked,
                 )
             else:
                 self.logger.info(
-                    "24-hour local data integrity audit passed • files=%s • duration=%.2fs",
+                    "7-day local data integrity audit passed • files=%s • duration=%.2fs",
                     checked, result["duration_seconds"],
                 )
             return result
@@ -628,7 +638,7 @@ class GitHubSyncEngine:
                 "last_full_audit_duration_seconds": round(time.monotonic() - started, 2),
             })
             self._save_state(state)
-            self.logger.exception("24-hour local data integrity audit failed")
+            self.logger.exception("7-day local data integrity audit failed")
             return {
                 "ok": False,
                 "files_checked": len(invalid),
@@ -639,7 +649,344 @@ class GitHubSyncEngine:
                 "duration_seconds": round(time.monotonic() - started, 2),
             }
 
+    def _read_local_scope(self, names: set[str]) -> tuple[dict[str, bytes], dict[str, str], dict[str, Any]]:
+        """Read and validate only explicitly named files; never enumerate data/."""
+        files: dict[str, bytes] = {}
+        invalid: dict[str, str] = {}
+        with self.io_lock:
+            cached_manifest = self._load_local_manifest()
+            for name in sorted(names):
+                if not self._managed_name(name):
+                    continue
+                path = self.data_dir / name
+                try:
+                    if path.is_file():
+                        files[name] = path.read_bytes()
+                except OSError as exc:
+                    invalid[name] = str(exc)
+        cached_entries = cached_manifest.get("files", {}) if isinstance(cached_manifest, dict) else {}
+        for name, raw in list(files.items()):
+            cached = cached_entries.get(name) if isinstance(cached_entries, dict) else None
+            cached_hash = cached.get("sha256") if isinstance(cached, dict) else None
+            cached_size = cached.get("size_bytes") if isinstance(cached, dict) else None
+            digest = hashlib.sha256(raw).hexdigest()
+            trusted = (
+                isinstance(cached_hash, str)
+                and digest == cached_hash
+                and (cached_size is None or cached_size == len(raw))
+                and b"\x00" not in raw
+            )
+            if not trusted:
+                try:
+                    validate_managed_file(name, raw)
+                except ValueError as exc:
+                    invalid[name] = str(exc)
+                    files.pop(name, None)
+        return files, invalid, cached_manifest
+
+    def _get_branch_data_tree_shallow(self) -> tuple[str, str, str | None]:
+        """Read only the repository root tree; do not recursively enumerate data/ history."""
+        ref = self._request("GET", f"git/ref/heads/{quote(self.branch, safe='')}").json()
+        head_sha = ref.get("object", {}).get("sha")
+        if not head_sha:
+            raise GitHubSyncError("GitHub did not return the configured branch head")
+        commit = self._request("GET", f"git/commits/{head_sha}").json()
+        root_tree_sha = commit.get("tree", {}).get("sha")
+        if not root_tree_sha:
+            raise GitHubSyncError("GitHub did not return the current root tree")
+        root_tree = self._request("GET", f"git/trees/{root_tree_sha}").json()
+        if root_tree.get("truncated"):
+            raise GitHubSyncError("GitHub returned a truncated repository root tree")
+        data_entry = next((item for item in root_tree.get("tree", []) if item.get("path") == "data" and item.get("type") == "tree"), None)
+        return head_sha, root_tree_sha, (str(data_entry.get("sha")) if data_entry and data_entry.get("sha") else None)
+
+    def _get_remote_scoped_file(self, name: str) -> tuple[dict[str, Any] | None, bytes | None]:
+        """Fetch one named data file through Contents API; no historic directory scan."""
+        endpoint = f"contents/data/{quote(name, safe='')}?ref={quote(self.branch, safe='')}"
+        response = self._request("GET", endpoint, accepted=(200, 404))
+        if response.status_code == 404:
+            return None, None
+        payload = response.json()
+        sha = payload.get("sha")
+        if not isinstance(sha, str) or not sha:
+            raise GitHubSyncError(f"GitHub did not return a blob SHA for data/{name}")
+        raw = self._get_blob(sha)
+        return {"sha": sha, "path": f"data/{name}"}, raw
+
+    def _commit_scoped_changes(
+        self,
+        head_sha: str,
+        root_tree_sha: str,
+        data_tree_sha: str | None,
+        remote_scope: dict[str, dict[str, Any]],
+        desired_files: dict[str, bytes],
+        manifest_raw: bytes,
+    ) -> str | None:
+        """Commit only selected daily files + the manifest, preserving all other tree entries."""
+        desired = dict(desired_files)
+        if manifest_raw is not None:
+            desired[MANIFEST_NAME] = manifest_raw
+        updates: list[dict[str, str]] = []
+        self._last_commit_paths = []
+        for name, raw in sorted(desired.items()):
+            current = remote_scope.get(name)
+            if current and current.get("sha") == git_blob_sha(raw):
+                continue
+            blob = self._request("POST", "git/blobs", {
+                "content": base64.b64encode(raw).decode("ascii"),
+                "encoding": "base64",
+            }).json()
+            blob_sha = blob.get("sha")
+            if not blob_sha:
+                raise GitHubSyncError(f"GitHub did not return a blob SHA for {name}")
+            updates.append({"path": name, "mode": "100644", "type": "blob", "sha": blob_sha})
+
+        if not updates:
+            return None
+
+        self._last_commit_paths = [item["path"] for item in updates]
+        subtree_payload: dict[str, Any] = {"tree": updates}
+        if data_tree_sha:
+            subtree_payload["base_tree"] = data_tree_sha
+        new_data_tree = self._request("POST", "git/trees", subtree_payload).json().get("sha")
+        if not new_data_tree:
+            raise GitHubSyncError("GitHub did not return the updated data tree SHA")
+
+        new_root_tree = self._request("POST", "git/trees", {
+            "base_tree": root_tree_sha,
+            "tree": [{"path": "data", "mode": "040000", "type": "tree", "sha": new_data_tree}],
+        }).json().get("sha")
+        if not new_root_tree:
+            raise GitHubSyncError("GitHub did not return the updated repository root tree SHA")
+
+        commit_sha = self._request("POST", "git/commits", {
+            "message": "data: publish active-day sensor snapshot",
+            "tree": new_root_tree,
+            "parents": [head_sha],
+        }).json().get("sha")
+        if not commit_sha:
+            raise GitHubSyncError("GitHub did not return the active-day commit SHA")
+        self._request("PATCH", f"git/refs/heads/{quote(self.branch, safe='')}", {
+            "sha": commit_sha,
+            "force": False,
+        })
+        return str(commit_sha)
+
+    def _sync_active_day_once(self, required_names: list[str]) -> dict[str, Any]:
+        """Fast publication path: touch today's CSVs + status + manifest only."""
+        self._last_commit_paths = []
+        started = time.monotonic()
+        state = self._load_state()
+        fingerprint = self._token_fingerprint()
+        counts = {"uploaded": 0, "downloaded": 0, "merged": 0, "recovered": 0, "baseline_reconciled": 0}
+
+        if state.get("auth_required") and state.get("auth_token_fingerprint") == fingerprint and fingerprint:
+            return {"ok": False, "error": state.get("last_error") or "GitHub credentials must be updated", "auth_required": True, "error_kind": state.get("auth_error_kind") or "authentication", "state": state, **counts}
+        if state.get("auth_required"):
+            state.update({"auth_required": False, "auth_error_kind": None, "auth_http_status": None, "auth_token_fingerprint": None})
+
+        state["last_attempt_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        state["last_error"] = None
+        state["last_error_kind"] = None
+        try:
+            if not self.token:
+                raise GitHubSyncError("GitHub token is not configured")
+            self.data_dir.mkdir(parents=True, exist_ok=True)
+            # This is the complete allowed file scope for every ordinary 5-minute run.
+            scope_names = set(required_names)
+            scope_names.add("status.json")
+            local_files, invalid_local, local_manifest = self._read_local_scope(scope_names)
+            for bad_name, reason in invalid_local.items():
+                self.logger.warning("Selected local file %s failed validation; trying its verified GitHub copy • %s", bad_name, reason, extra={"category": "SYNC"})
+
+            remote_manifest_meta, remote_manifest_raw = self._get_remote_scoped_file(MANIFEST_NAME)
+            remote_manifest: dict[str, Any] = {}
+            remote_manifest_invalid = False
+            if remote_manifest_raw:
+                try:
+                    parsed = json.loads(remote_manifest_raw.decode("utf-8-sig"))
+                    if isinstance(parsed, dict) and parsed.get("schema_version") == 1 and isinstance(parsed.get("files"), dict):
+                        remote_manifest = parsed
+                    else:
+                        raise ValueError("unsupported manifest schema")
+                except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+                    remote_manifest_invalid = True
+                    self.logger.warning("Remote manifest is invalid; checking for a verified local baseline • %s", exc, extra={"category": "SYNC"})
+            remote_entries = remote_manifest.get("files", {}) if isinstance(remote_manifest.get("files"), dict) else {}
+            local_entries = local_manifest.get("files", {}) if isinstance(local_manifest.get("files"), dict) else {}
+            # Preserve the complete last-known index as one opaque mapping. The
+            # five-minute path must not loop over manifest entries or infer the
+            # state of historical CSVs; only today's entries are recalculated.
+            # Prefer the remote manifest. Use the local copy only as a whole-file
+            # fallback when the remote index is absent/invalid.
+            preserved_entries = dict(remote_entries) if remote_entries else dict(local_entries)
+
+            head_sha, root_tree_sha, data_tree_sha = self._get_branch_data_tree_shallow()
+            # A missing/corrupt manifest must never be replaced with a partial
+            # one by the five-minute path. Keep the existing file untouched; the
+            # weekly full-history action can rebuild it from all historical data.
+            manifest_is_safe_to_update = bool(preserved_entries) or data_tree_sha is None
+            if data_tree_sha and not manifest_is_safe_to_update:
+                self.logger.warning(
+                    "No verified full-history manifest available • fast sync will leave sync_manifest.json untouched; weekly recovery owns index rebuild",
+                    extra={"category": "SYNC"},
+                )
+            if remote_manifest_meta:
+                remote_scope_manifest_meta = remote_manifest_meta
+            else:
+                remote_scope_manifest_meta = None
+            self.logger.info(
+                "GitHub shallow inventory loaded • root tree only • historical file contents and paths not enumerated",
+                extra={"category": "SYNC"},
+            )
+
+            remote_scope: dict[str, dict[str, Any]] = {}
+            if remote_scope_manifest_meta:
+                remote_scope[MANIFEST_NAME] = remote_scope_manifest_meta
+            for name in sorted(scope_names):
+                meta, _raw = self._get_remote_scoped_file(name)
+                if meta:
+                    remote_scope[name] = meta
+
+            expected_files = remote_entries if remote_entries else local_entries
+            merged_files: dict[str, bytes] = {}
+            for name in sorted(scope_names):
+                local_raw = local_files.get(name)
+                remote_item = remote_scope.get(name)
+                remote_raw = self._remote_data_for(name, local_raw, remote_item, expected_files.get(name))
+                if remote_raw is not None:
+                    try:
+                        validate_managed_file(name, remote_raw)
+                    except ValueError:
+                        remote_raw = None
+                chosen = self._merge(name, local_raw, remote_raw)
+                if chosen is None:
+                    if name in required_names:
+                        raise GitHubSyncError(f"Required current-day sensor file is missing or invalid locally and no verified GitHub copy exists: {name}")
+                    continue
+                validate_managed_file(name, chosen)
+                merged_files[name] = chosen
+                if local_raw is None:
+                    counts["downloaded"] += 1
+                elif remote_raw is not None and hashlib.sha256(local_raw).digest() != hashlib.sha256(remote_raw).digest():
+                    counts["merged"] += 1
+
+            # Repair only named active files / status. _write_local_file re-reads current bytes under the append lock.
+            for name, raw in merged_files.items():
+                if self._write_local_file(name, raw):
+                    counts["recovered"] += int(name not in local_files)
+
+            # Re-read only the selected names to capture sensor samples appended during the cloud request.
+            final_local, final_invalid, _ = self._read_local_scope(scope_names)
+            missing_required = sorted(set(required_names) - set(final_local))
+            if missing_required:
+                raise GitHubSyncError("Current-day sensor file(s) became unavailable before commit: " + ", ".join(missing_required))
+
+            # Update only manifest entries for files in today's publication scope. Historical entries are copied verbatim.
+            manifest_raw = None
+            if manifest_is_safe_to_update:
+                for name, raw in final_local.items():
+                    one = build_manifest({name: raw}, cached_manifest={"files": preserved_entries})
+                    preserved_entries[name] = one["files"][name]
+                new_manifest = {
+                    "schema_version": 1,
+                    "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    "file_count": len(preserved_entries),
+                    "files": dict(sorted(preserved_entries.items())),
+                }
+                # Keep the manifest timestamp stable if no managed content / entries changed.
+                old_entries = remote_manifest.get("files", {}) if isinstance(remote_manifest.get("files"), dict) else {}
+                if old_entries == new_manifest["files"] and remote_manifest.get("generated_at"):
+                    new_manifest["generated_at"] = remote_manifest["generated_at"]
+                manifest_raw = (json.dumps(new_manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
+
+            for name, raw in final_local.items():
+                remote_meta = remote_scope.get(name)
+                if not remote_meta or remote_meta.get("sha") != git_blob_sha(raw):
+                    counts["uploaded"] += 1
+            self.logger.info(
+                "Active-day publication plan ready • target files=%s • historical CSVs inspected=0 • historical manifest entries preserved=%s",
+                len(final_local), len(preserved_entries), extra={"category": "SYNC"},
+            )
+
+            # Ref conflicts are retried against the latest branch without scanning history.
+            commit_sha = self._commit_scoped_changes(head_sha, root_tree_sha, data_tree_sha, remote_scope, final_local, manifest_raw)
+            if manifest_raw is not None:
+                self._write_manifest_local(manifest_raw)
+            self._last_commit_paths = list(self._last_commit_paths)
+
+            verified_required = []
+            for name in required_names:
+                final_sha = git_blob_sha(final_local[name])
+                old_sha = remote_scope.get(name, {}).get("sha")
+                if old_sha == final_sha or name in self._last_commit_paths:
+                    verified_required.append(name)
+            if set(verified_required) != set(required_names):
+                raise GitHubSyncError("GitHub did not confirm every required active-day sensor file")
+
+            state.update({
+                "last_error": None, "last_error_kind": None, "auth_required": False,
+                "auth_error_kind": None, "auth_http_status": None, "auth_token_fingerprint": None,
+                "consecutive_failures": 0, **counts,
+                "remote_files": len(preserved_entries),
+                "local_files_scoped": len(final_local),
+                "pending_local": None, "pending_known": True,
+                "last_commit": commit_sha or state.get("last_commit"),
+                "last_success_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "last_published_paths": list(self._last_commit_paths),
+                "last_sync_scope": "active_day",
+            })
+            self._save_state(state)
+            return {
+                "ok": True, "committed": bool(commit_sha), "commit_sha": commit_sha or state.get("last_commit"),
+                "published_paths": list(self._last_commit_paths), "verified_required_files": verified_required,
+                "scope": "active_day", "historical_files_inspected": 0,
+                **counts, "state": state, "last_full_audit_at": state.get("last_full_audit_at"),
+            }
+        except (GitHubAuthenticationError, GitHubPermissionError) as exc:
+            state.update({
+                "last_error": str(exc),
+                "last_error_kind": "authentication" if isinstance(exc, GitHubAuthenticationError) else "permissions",
+                "auth_required": True,
+                "auth_error_kind": "authentication" if isinstance(exc, GitHubAuthenticationError) else "permissions",
+                "auth_http_status": getattr(exc, "status_code", 403),
+                "auth_token_fingerprint": fingerprint,
+                "consecutive_failures": int(state.get("consecutive_failures", 0)) + 1,
+            })
+            self._save_state(state)
+            self.logger.error("GitHub active-day sync requires credential action: %s", exc, extra={"category": "SYNC"})
+            return {"ok": False, "error": str(exc), "auth_required": True, "error_kind": state["last_error_kind"], "state": state, **counts}
+        except Exception as exc:
+            state["last_error"] = str(exc)
+            state["last_error_kind"] = "sync"
+            state["consecutive_failures"] = int(state.get("consecutive_failures", 0)) + 1
+            self._save_state(state)
+            self.logger.exception("GitHub active-day sync failed • %s", exc, extra={"category": "SYNC"})
+            return {"ok": False, "error": str(exc), "state": state, "scope": "active_day", "historical_files_inspected": 0, **counts}
+
     def sync_once(
+        self,
+        deep_audit: bool = False,
+        required_files: list[str] | tuple[str, ...] | None = None,
+    ) -> dict[str, Any]:
+        """Ordinary runs are strictly active-day only; full history requires explicit deep_audit."""
+        required_names = sorted({
+            name for name in (required_files or ())
+            if self._managed_name(name) and name.endswith(".csv")
+        })
+        if deep_audit:
+            self.logger.warning(
+                "Explicit full-history reconciliation started • this path is reserved for the weekly audit",
+                extra={"category": "AUDIT"},
+            )
+            return self._sync_full_history_once(deep_audit=True, required_files=required_names)
+        self.logger.info(
+            "Fast sync scope locked • active-day files=%s + status.json • no historical enumeration",
+            len(required_names), extra={"category": "SYNC"},
+        )
+        return self._sync_active_day_once(required_names)
+
+    def _sync_full_history_once(
         self,
         deep_audit: bool = False,
         required_files: list[str] | tuple[str, ...] | None = None,

@@ -17,7 +17,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Vazirmatn:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=4.7.0">
+  <link rel="stylesheet" href="style.css?v=4.8.0">
 </head>
 <body>
   <div class="app-shell" id="app-shell">
@@ -47,7 +47,7 @@
         <div class="sidebar-health-head"><span class="sidebar-health-pulse"></span><span>HOME STATUS</span><b id="sidebar-home-state">Checking</b></div>
         <div class="sidebar-health-row"><span>Sampling interval</span><strong>10 sec</strong></div>
         <div class="sidebar-health-row"><span>Cloud sync</span><strong>5 min</strong></div>
-        <div class="sidebar-health-row"><span>Integrity audit</span><strong>24 hours</strong></div>
+        <div class="sidebar-health-row"><span>Integrity audit</span><strong>7 days</strong></div>
       </div>
       <div class="sidebar-profile">
         <div class="profile-avatar">H</div>
@@ -255,7 +255,7 @@
         <article class="runtime-metric-card"><div class="runtime-metric-top"><span class="runtime-icon violet">◫</span><span class="runtime-card-label">SERVER UPTIME</span><span class="runtime-status-dot" id="runtime-http-dot"></span></div><strong id="runtime-uptime">--</strong><small id="runtime-http-state">HTTP service · checking</small></article>
         <article class="runtime-metric-card"><div class="runtime-metric-top"><span class="runtime-icon cyan">⌁</span><span class="runtime-card-label">SENSOR COLLECTION</span><span class="runtime-status-dot" id="runtime-sensor-dot"></span></div><strong id="runtime-poll-interval">10 sec</strong><small id="runtime-sensor-state">Independent polling worker</small></article>
         <article class="runtime-metric-card"><div class="runtime-metric-top"><span class="runtime-icon green">⟳</span><span class="runtime-card-label">GITHUB SYNC</span><span class="runtime-status-dot" id="runtime-sync-dot"></span></div><strong id="runtime-sync-interval">5 min</strong><small id="runtime-sync-state">Waiting for first reconciliation</small></article>
-        <article class="runtime-metric-card"><div class="runtime-metric-top"><span class="runtime-icon amber">⌕</span><span class="runtime-card-label">FULL DATA AUDIT</span><span class="runtime-status-dot" id="runtime-audit-dot"></span></div><strong id="runtime-audit-due">24 hours</strong><small id="runtime-audit-state">Daily integrity verification</small></article>
+        <article class="runtime-metric-card"><div class="runtime-metric-top"><span class="runtime-icon amber">⌕</span><span class="runtime-card-label">FULL DATA AUDIT</span><span class="runtime-status-dot" id="runtime-audit-dot"></span></div><strong id="runtime-audit-due">7 days</strong><small id="runtime-audit-state">Weekly integrity verification</small></article>
         <article class="runtime-metric-card"><div class="runtime-metric-top"><span class="runtime-icon blue">▤</span><span class="runtime-card-label">DATA INVENTORY</span><span class="runtime-status-dot"></span></div><strong id="runtime-data-files">--</strong><small id="runtime-data-size">CSV and JSON files · local</small></article>
         <article class="runtime-metric-card"><div class="runtime-metric-top"><span class="runtime-icon pink">◈</span><span class="runtime-card-label">LAST SYNC DURATION</span><span class="runtime-status-dot" id="runtime-duration-dot"></span></div><strong id="runtime-sync-duration">--</strong><small id="runtime-sync-last">Last completed operation</small></article>
       </div>
@@ -266,7 +266,7 @@
           <div class="service-row" data-service="sensors"><span class="service-logo service-sensors">◉</span><div class="service-copy"><strong>ESP32 sensor collector</strong><small>Two independent room pollers · every 10 seconds</small></div><span class="service-state" id="service-sensors-state">Checking</span></div>
           <div class="service-row" data-service="github"><span class="service-logo service-github">GH</span><div class="service-copy"><strong>GitHub data protection</strong><small>Two-way merge · current-day file verification · 5-minute cycle</small></div><span class="service-state" id="service-github-state">Checking</span></div>
           <div class="service-row" data-service="market"><span class="service-logo service-market">↗</span><div class="service-copy"><strong>Market snapshot proxy</strong><small>Validated local cache · 5-minute provider refresh</small></div><span class="service-state" id="service-market-state">Checking</span></div>
-          <div class="service-footnote"><span class="footnote-icon">i</span><span>Historical file validation runs as a separate daily audit. It does not own or pause the sensor write lock.</span></div>
+          <div class="service-footnote"><span class="footnote-icon">i</span><span>Full-history reconciliation runs once every 7 days, separately from the active-day sync. Sensor collection keeps running during the audit.</span></div>
         </div>
         <div class="log-console-card">
           <div class="log-console-head"><div><span class="eyebrow">LIVE EVENT STREAM</span><h4>Server logs</h4></div><div class="log-live-indicator"><span></span> LIVE</div></div>
@@ -334,7 +334,7 @@
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@2.2.0/dist/chartjs-plugin-zoom.min.js"></script>
   <script src="bg.js" defer></script>
-  <script src="app.js?v=4.7.0" defer></script>
+  <script src="app.js?v=4.8.0" defer></script>
   <script src="analytics-loader.js" defer></script>
 </body>
 </html>

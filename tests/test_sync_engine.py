@@ -38,15 +38,39 @@ class FakeGitHub:
         tree = self._make_tree(self.files)
         self.commits[self.head] = {"tree": {"sha": tree}}
 
+    def _tree_sha(self, entries):
+        ordered = sorted(entries, key=lambda x: x["path"])
+        sha = hashlib.sha1(jsonlib.dumps(ordered, sort_keys=True).encode()).hexdigest()
+        self.trees[sha] = ordered
+        return sha
+
     def _make_tree(self, files):
-        entries = []
+        data_entries = []
+        root_entries = []
         for path, raw in files.items():
-            sha = git_blob_sha(raw)
-            self.blobs[sha] = raw
-            entries.append({"path": path, "type": "blob", "mode": "100644", "sha": sha, "size": len(raw)})
-        tree_sha = hashlib.sha1(jsonlib.dumps(entries, sort_keys=True).encode()).hexdigest()
-        self.trees[tree_sha] = entries
-        return tree_sha
+            if path.startswith("data/"):
+                name = path[5:]
+                sha = git_blob_sha(raw)
+                self.blobs[sha] = raw
+                data_entries.append({"path": name, "type": "blob", "mode": "100644", "sha": sha, "size": len(raw)})
+            else:
+                sha = git_blob_sha(raw)
+                self.blobs[sha] = raw
+                root_entries.append({"path": path, "type": "blob", "mode": "100644", "sha": sha, "size": len(raw)})
+        if data_entries:
+            data_sha = self._tree_sha(data_entries)
+            root_entries.append({"path": "data", "type": "tree", "mode": "040000", "sha": data_sha})
+        return self._tree_sha(root_entries)
+
+    def _flatten_tree(self, root_sha):
+        flattened = []
+        for item in self.trees[root_sha]:
+            if item.get("type") == "tree" and item.get("path") == "data":
+                for child in self.trees[item["sha"]]:
+                    flattened.append({**child, "path": f"data/{child['path']}"})
+            else:
+                flattened.append(item)
+        return flattened
 
     def request(self, method, url, headers=None, json=None, timeout=None):
         endpoint = url.split("/repos/test/repo/", 1)[-1]
@@ -56,26 +80,38 @@ class FakeGitHub:
             sha = endpoint.rsplit("/", 1)[-1]
             return FakeResponse(200, self.commits[sha])
         if method == "GET" and endpoint.startswith("git/trees/"):
-            sha = endpoint.split("/", 2)[-1].split("?", 1)[0]
-            return FakeResponse(200, {"truncated": False, "tree": self.trees[sha]})
+            tail = endpoint.split("git/trees/", 1)[1]
+            recursive = "recursive=1" in tail
+            sha = tail.split("?", 1)[0]
+            entries = self._flatten_tree(sha) if recursive else self.trees[sha]
+            return FakeResponse(200, {"truncated": False, "tree": entries})
         if method == "GET" and endpoint.startswith("git/blobs/"):
             sha = endpoint.rsplit("/", 1)[-1]
             if sha not in self.blobs:
                 return FakeResponse(404, {"message": "Not Found"})
             raw = self.blobs[sha]
             return FakeResponse(200, {"encoding": "base64", "content": base64.b64encode(raw).decode()})
+        if method == "GET" and endpoint.startswith("contents/data/"):
+            path = endpoint.split("contents/data/", 1)[1].split("?", 1)[0]
+            raw = self.current_files().get(path)
+            if raw is None:
+                return FakeResponse(404, {"message": "Not Found"})
+            sha = git_blob_sha(raw)
+            return FakeResponse(200, {"type": "file", "name": path, "path": f"data/{path}", "sha": sha, "size": len(raw)})
         if method == "POST" and endpoint == "git/blobs":
             raw = base64.b64decode(json["content"])
             sha = git_blob_sha(raw)
             self.blobs[sha] = raw
             return FakeResponse(201, {"sha": sha})
         if method == "POST" and endpoint == "git/trees":
-            base_tree = json["base_tree"]
-            entries = {item["path"]: item for item in self.trees[base_tree]}
+            base_tree = json.get("base_tree")
+            entries = {item["path"]: item for item in self.trees.get(base_tree, [])}
             for item in json["tree"]:
-                entries[item["path"]] = {**item, "size": len(self.blobs[item["sha"]])}
-            tree_sha = hashlib.sha1(jsonlib.dumps(sorted(entries.values(), key=lambda x: x["path"]), sort_keys=True).encode()).hexdigest()
-            self.trees[tree_sha] = sorted(entries.values(), key=lambda x: x["path"])
+                entry = dict(item)
+                if entry.get("type") == "blob":
+                    entry["size"] = len(self.blobs[item["sha"]])
+                entries[item["path"]] = entry
+            tree_sha = self._tree_sha(list(entries.values()))
             return FakeResponse(201, {"sha": tree_sha})
         if method == "POST" and endpoint == "git/commits":
             commit_sha = hashlib.sha1((json["tree"] + json["parents"][0]).encode()).hexdigest()
@@ -89,9 +125,13 @@ class FakeGitHub:
     def current_files(self):
         commit = self.commits[self.head]
         tree = self.trees[commit["tree"]["sha"]]
+        data_entry = next((item for item in tree if item.get("path") == "data" and item.get("type") == "tree"), None)
+        if not data_entry:
+            return {}
         return {
-            item["path"][5:]: self.blobs[item["sha"]]
-            for item in tree if item["path"].startswith("data/")
+            item["path"]: self.blobs[item["sha"]]
+            for item in self.trees[data_entry["sha"]]
+            if item.get("type") == "blob"
         }
 
 
@@ -119,7 +159,7 @@ def test_two_way_sync_merges_local_and_remote_and_restores_missing_file(tmp_path
         "esp32_s3_2026-12-18.csv": remote_only,
     })
 
-    result = engine.sync_once()
+    result = engine.sync_once(deep_audit=True)
     assert result["ok"] is True
     local_merged = (tmp_path / "esp32_1_2026-12-18.csv").read_bytes()
     assert b"12:00:10" in local_merged and b"12:00:20" in local_merged
@@ -137,7 +177,7 @@ def test_two_way_sync_uploads_local_only_files_without_overwriting_other_remote_
     (tmp_path / "esp32_s3_2026-12-18.csv").write_bytes(local)
     engine, fake = make_engine(tmp_path, {"esp32_1_2026-12-18.csv": remote})
 
-    result = engine.sync_once()
+    result = engine.sync_once(deep_audit=True)
     assert result["ok"] is True
     current = fake.current_files()
     assert parse_sensor_csv(current["esp32_1_2026-12-18.csv"]) == parse_sensor_csv(remote)
@@ -160,7 +200,7 @@ def test_sync_restores_a_missing_remote_file_from_manifest_blob(tmp_path):
     # First sync establishes a manifest and immutable Git blob reference.
     (tmp_path / "esp32_1_2026-12-18.csv").write_bytes(local)
     engine, fake = make_engine(tmp_path, {})
-    assert engine.sync_once()["ok"] is True
+    assert engine.sync_once(deep_audit=True)["ok"] is True
     baseline = fake.current_files()
     original_manifest = jsonlib.loads(baseline["sync_manifest.json"])
     expected_sha = original_manifest["files"]["esp32_1_2026-12-18.csv"]["git_blob_sha"]
@@ -170,7 +210,7 @@ def test_sync_restores_a_missing_remote_file_from_manifest_blob(tmp_path):
     manifest_only = {"data/sync_manifest.json": baseline["sync_manifest.json"]}
     tree = fake._make_tree(manifest_only)
     fake.commits[fake.head] = {"tree": {"sha": tree}}
-    assert engine.sync_once()["ok"] is True
+    assert engine.sync_once(deep_audit=True)["ok"] is True
     assert parse_sensor_csv((tmp_path / "esp32_1_2026-12-18.csv").read_bytes()) == [{"time": "12:00:00", "temperature": 23.0, "humidity": 40.0}]
     assert expected_sha in fake.blobs
 
@@ -180,7 +220,7 @@ def test_sync_recovers_same_length_or_joint_truncation_from_manifest_baseline(tm
     path = tmp_path / "esp32_1_2026-12-18.csv"
     path.write_bytes(original)
     engine, fake = make_engine(tmp_path, {})
-    assert engine.sync_once()["ok"] is True
+    assert engine.sync_once(deep_audit=True)["ok"] is True
     baseline = fake.current_files()
     manifest_raw = baseline["sync_manifest.json"]
 
@@ -194,7 +234,7 @@ def test_sync_recovers_same_length_or_joint_truncation_from_manifest_baseline(tm
     })
     fake.commits[fake.head] = {"tree": {"sha": changed_tree}}
 
-    result = engine.sync_once()
+    result = engine.sync_once(deep_audit=True)
     assert result["ok"] is True
     rows = parse_sensor_csv(path.read_bytes())
     assert [row["time"] for row in rows] == ["12:00:00", "12:00:10", "12:00:20"]
@@ -227,7 +267,7 @@ def test_sync_canonicalizes_recoverable_nul_corruption(tmp_path):
     path.write_bytes(damaged)
     engine, fake = make_engine(tmp_path, {})
 
-    result = engine.sync_once()
+    result = engine.sync_once(required_files=[name])
     assert result["ok"] is True
     clean = path.read_bytes()
     assert b"\x00" not in clean
@@ -291,19 +331,19 @@ def test_sensor_sample_appended_during_sync_is_preserved_in_local_and_cloud_copy
     path = tmp_path / name
     path.write_bytes(initial)
     engine, fake = make_engine(tmp_path, {name: initial})
-    original_read = engine._read_local_files
+    original_read = engine._read_local_scope
     injected = {"done": False}
 
-    def read_then_append(force_validate=False):
-        snapshot = original_read(force_validate=force_validate)
+    def read_then_append(names):
+        snapshot = original_read(names)
         if not injected["done"]:
             with path.open("ab") as handle:
                 handle.write(appended)
             injected["done"] = True
         return snapshot
 
-    monkeypatch.setattr(engine, "_read_local_files", read_then_append)
-    result = engine.sync_once()
+    monkeypatch.setattr(engine, "_read_local_scope", read_then_append)
+    result = engine.sync_once(required_files=[name])
     assert result["ok"] is True
     local_rows = parse_sensor_csv(path.read_bytes())
     remote_rows = parse_sensor_csv(fake.current_files()[name])
@@ -318,7 +358,7 @@ def test_deep_audit_forces_full_validation_and_persists_timestamp(tmp_path, monk
     raw = b"time,temperature,humidity\n12:00:00,27.0,35.0\n"
     (tmp_path / name).write_bytes(raw)
     engine, _ = make_engine(tmp_path, {name: raw})
-    assert engine.sync_once()["ok"] is True
+    assert engine.sync_once(required_files=[name])["ok"] is True
 
     calls = []
     original_validate = sync_engine.validate_managed_file
@@ -365,6 +405,79 @@ def test_local_integrity_audit_runs_without_github_and_detects_missing_or_invali
     assert state["last_full_audit_error"]
 
 
+
+def test_regular_five_minute_sync_never_enumerates_or_downloads_historical_csvs(tmp_path, monkeypatch):
+    import datetime as dt
+    from sync_core import build_manifest
+
+    today_name = f"esp32_1_{dt.date.today().isoformat()}.csv"
+    old_name = "esp32_1_2026-08-02.csv"
+    today_raw = b"time,temperature,humidity\n12:00:00,23.0,40.0\n"
+    old_raw = b"time,temperature,humidity\n12:00:00,18.0,30.0\n"
+    (tmp_path / today_name).write_bytes(today_raw)
+    (tmp_path / old_name).write_bytes(old_raw)
+    manifest = build_manifest({old_name: old_raw, today_name: today_raw})
+    (tmp_path / "sync_manifest.json").write_text(jsonlib.dumps(manifest), encoding="utf-8")
+    engine, fake = make_engine(tmp_path, {old_name: old_raw, today_name: today_raw})
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("regular sync must not scan or reconcile history")
+
+    monkeypatch.setattr(engine, "_get_branch_tree", forbidden)
+    monkeypatch.setattr(engine, "_read_local_files", forbidden)
+    historical_sha = git_blob_sha(old_raw)
+    blob_reads = []
+    original_get_blob = engine._get_blob
+    def tracked_get_blob(sha):
+        blob_reads.append(sha)
+        return original_get_blob(sha)
+    monkeypatch.setattr(engine, "_get_blob", tracked_get_blob)
+    result = engine.sync_once(required_files=[today_name])
+    assert result["ok"] is True
+    assert result["scope"] == "active_day"
+    assert result["historical_files_inspected"] == 0
+    assert historical_sha not in blob_reads
+    assert (tmp_path / old_name).read_bytes() == old_raw
+    assert fake.current_files()[old_name] == old_raw
+    assert set(result["published_paths"]).issubset({today_name, "status.json", "sync_manifest.json"})
+
+
+
+def test_active_day_sync_does_not_replace_missing_historical_manifest_with_partial_index(tmp_path):
+    today_name = "esp32_1_2026-12-19.csv"
+    old_name = "esp32_1_2026-08-02.csv"
+    today_local = b"time,temperature,humidity\n12:00:00,23.1,40.0\n"
+    today_remote = b"time,temperature,humidity\n11:59:50,23.0,39.9\n"
+    historic = b"time,temperature,humidity\n12:00:00,18.0,30.0\n"
+    (tmp_path / today_name).write_bytes(today_local)
+    engine, fake = make_engine(tmp_path, {today_name: today_remote, old_name: historic})
+
+    result = engine.sync_once(required_files=[today_name])
+
+    assert result["ok"] is True
+    current = fake.current_files()
+    assert old_name in current and current[old_name] == historic
+    assert "sync_manifest.json" not in current
+    assert parse_sensor_csv(current[today_name]) == [
+        {"time": "11:59:50", "temperature": 23.0, "humidity": 39.9},
+        {"time": "12:00:00", "temperature": 23.1, "humidity": 40.0},
+    ]
+
+
+
+def test_active_day_sync_recovers_invalid_local_today_csv_from_remote(tmp_path):
+    name = "esp32_1_2026-12-19.csv"
+    good = b"time,temperature,humidity\n12:00:00,23.0,40.0\n"
+    (tmp_path / name).write_bytes(b"not,a,valid,csv\ncorrupted\n")
+    engine, fake = make_engine(tmp_path, {name: good})
+
+    result = engine.sync_once(required_files=[name])
+
+    assert result["ok"] is True
+    assert parse_sensor_csv((tmp_path / name).read_bytes()) == parse_sensor_csv(good)
+    assert parse_sensor_csv(fake.current_files()[name]) == parse_sensor_csv(good)
+
+
 def test_sync_verifies_required_current_day_files_are_in_remote_commit(tmp_path):
     name = "esp32_1_2026-12-18.csv"
     raw = b"time,temperature,humidity\n12:00:00,23.0,40.0\n12:00:10,23.1,40.2\n"
@@ -408,7 +521,7 @@ def test_failed_required_file_verification_does_not_advance_last_success(tmp_pat
     engine, _fake = make_engine(tmp_path, {})
     previous_success = "2026-12-18T10:00:00Z"
     engine.state_path.write_text(json.dumps({"last_success_at": previous_success}), encoding="utf-8")
-    monkeypatch.setattr(engine, "_commit_changes", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(engine, "_commit_scoped_changes", lambda *_args, **_kwargs: None)
     result = engine.sync_once(required_files=[name])
     assert result["ok"] is False
     assert result["state"]["last_success_at"] == previous_success

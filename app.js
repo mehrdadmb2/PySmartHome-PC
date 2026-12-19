@@ -943,7 +943,7 @@
       setText('runtime-sensor-state', 'Local server polling cadence · published samples only');
       setText('runtime-sync-interval', '5 min');
       setText('runtime-sync-state', freshness.label === 'FRESH' ? 'Latest published snapshot is within the freshness window' : 'Last confirmed GitHub publication is delayed or unverified');
-      setText('runtime-audit-due', '24 hours');
+      setText('runtime-audit-due', '7 days');
       setText('runtime-audit-state', 'Local server integrity audit · not live on Pages');
       setText('runtime-data-files', 'STATIC');
       setText('runtime-data-size', 'Repository CSV/JSON snapshot');
@@ -979,13 +979,13 @@
       const authProblem = Boolean(sync.auth_required) || /401|403|permission|credential|token/i.test(String(diag.publish_error || sync.last_error || ''));
       const syncProblem = Boolean(diag.publish_error || sync.last_error);
       const auditAt = diag.next_full_audit_at ? Date.parse(diag.next_full_audit_at) : 0;
-      const auditRemaining = auditAt ? Math.max(0, Math.ceil((auditAt - Date.now()) / 1000)) : Number(diag.full_audit_interval_seconds) || 86400;
+      const auditRemaining = auditAt ? Math.max(0, Math.ceil((auditAt - Date.now()) / 1000)) : Number(diag.full_audit_interval_seconds) || 604800;
       const lastSuccessAt = diag.last_sync_success_at || sync.last_success_at;
       const lastAttemptAt = diag.last_sync_attempt_at || sync.last_attempt_at || diag.last_publish;
       const lastSuccessAge = lastSuccessAt ? Math.max(0, (Date.now() - Date.parse(lastSuccessAt)) / 1000) : Infinity;
       const syncFresh = Number.isFinite(lastSuccessAge) && lastSuccessAge <= (Number(diag.publish_interval_seconds) || 300) * 2;
       const lastSync = lastSuccessAt ? `${formatRelative(lastSuccessAt)}${syncFresh ? '' : ' · stale'}` : 'No confirmed success yet';
-      const lastAudit = diag.last_full_audit_at ? formatRelative(diag.last_full_audit_at) : 'First full audit is scheduled 24 hours after startup';
+      const lastAudit = diag.last_full_audit_at ? formatRelative(diag.last_full_audit_at) : 'First full audit is scheduled 7 days after startup';
       const fileCount = Number(diag.data_file_count) || 0;
       const dataBytes = Number(diag.data_bytes) || 0;
 
@@ -1005,7 +1005,7 @@
           : `${lastSync}${syncProblem ? ' · last result needs attention' : syncFresh ? ' · verified success' : ' · verify GitHub credentials/network'}`);
       setRuntimeDot('runtime-sync-dot', !syncEnabled ? 'neutral' : diag.sync_in_progress ? 'warning' : syncProblem ? 'error' : syncFresh ? 'ok' : 'warning');
 
-      setText('runtime-audit-due', diag.next_full_audit_at ? formatDuration(auditRemaining) : '24 hours');
+      setText('runtime-audit-due', diag.next_full_audit_at ? formatDuration(auditRemaining) : '7 days');
       setText('runtime-audit-state', `${lastAudit}${sync.last_full_audit_files ? ` · ${formatNumber(sync.last_full_audit_files)} files checked` : ''}`);
       setRuntimeDot('runtime-audit-dot', sync.last_full_audit_error ? 'error' : auditRemaining <= 3600 ? 'warning' : 'ok');
 

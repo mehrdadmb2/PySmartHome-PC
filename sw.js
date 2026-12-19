@@ -1,6 +1,6 @@
 /* Offline-capable app shell. Live API responses are never cached as truth. */
 'use strict';
-const CACHE_NAME = 'pysmarthome-shell-v4.7.0';
+const CACHE_NAME = 'pysmarthome-shell-v4.8.0';
 const BASE_URL = new URL('./', self.location.href);
 const SHELL_FILES = ['', 'index.html', 'style.css', 'app.js', 'bg.js', 'analytics-loader.js', 'manifest.webmanifest', 'icon.svg', 'assets/brand/pysmarthome-mark.svg', 'assets/brand/sync-shield.svg', 'assets/weather/sun-cloud.svg', 'assets/weather/moon-cloud.svg', 'assets/nodes/esp32-hub.svg', 'assets/nodes/esp32-s3.svg'];
 

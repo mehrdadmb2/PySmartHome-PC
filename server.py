@@ -137,7 +137,7 @@ PORT = env_int("PYSMART_HOME_PORT", 5000, 1, 65535)
 # These are intentionally fixed so stale .env values cannot silently slow telemetry.
 POLL_INTERVAL = 10
 PUBLISH_INTERVAL = 300
-FULL_AUDIT_INTERVAL = 24 * 60 * 60
+FULL_AUDIT_INTERVAL = 7 * 24 * 60 * 60
 NODE_TIMEOUT = env_int("PYSMART_HOME_NODE_TIMEOUT", 45, 20, 86400)
 HTTP_TIMEOUT = env_int("PYSMART_HOME_HTTP_TIMEOUT", 4, 1, 60)
 # Market providers are deliberately contacted no more than once every five minutes.
@@ -586,7 +586,7 @@ def read_samples(board: str, date_value: str) -> list[dict[str, Any]]:
 # without sharing mutable requests.Session state with each other or GitHub sync.
 sensor_sessions = {board: requests.Session() for board in BOARDS}
 for _sensor_session in sensor_sessions.values():
-    _sensor_session.headers.update({"User-Agent": "PySmartHome-PC/4.7.0"})
+    _sensor_session.headers.update({"User-Agent": "PySmartHome-PC/4.8.0"})
 github_session = requests.Session()
 
 
@@ -823,7 +823,7 @@ def publish_to_github_once(deep_audit: bool = False) -> bool:
 
     try:
         if deep_audit:
-            logger.info("Starting scheduled 24-hour integrity audit and GitHub reconciliation", extra={"category": "AUDIT"})
+            logger.info("Starting scheduled 7-day integrity audit and GitHub reconciliation", extra={"category": "AUDIT"})
         snapshot = build_status_snapshot()
         # If this marker reaches GitHub Pages, the surrounding repository
         # transaction succeeded. It is intentionally separate from the
@@ -1034,7 +1034,7 @@ def _market_source_headers(source_url: str) -> dict[str, str]:
         "Accept": "application/vnd.github.raw+json" if is_api else "application/json",
         "Cache-Control": "no-cache",
         "Accept-Encoding": "identity",
-        "User-Agent": "PySmartHome-PC/4.7.0 market-proxy",
+        "User-Agent": "PySmartHome-PC/4.8.0 market-proxy",
         "Connection": "close",
     }
     if is_api and GITHUB_TOKEN:
@@ -1242,12 +1242,25 @@ def sync_worker_loop() -> None:
 
 
 def integrity_audit_worker_loop() -> None:
-    """Validate every managed local data file once per 24 hours, offline-safe."""
+    """Run one full local/GitHub history reconciliation every 7 days.
+
+    This is deliberately separate from the five-minute active-day publisher.
+    When GitHub credentials are configured, the weekly pass performs the full
+    two-way reconciliation so local-only historical days are published too.
+    Without credentials it still performs an offline local integrity audit.
+    """
     sync_status = github_sync_status()
     last_audit_epoch = _utc_epoch(sync_status.get("last_full_audit_at"))
+    now_epoch = time.time()
+    if last_audit_epoch and last_audit_epoch > now_epoch + 300:
+        logger.warning(
+            "Ignoring future-dated full-audit marker; scheduling a fresh 7-day window",
+            extra={"category": "AUDIT"},
+        )
+        last_audit_epoch = None
     next_audit_epoch = (
         last_audit_epoch + FULL_AUDIT_INTERVAL
-        if last_audit_epoch else time.time() + FULL_AUDIT_INTERVAL
+        if last_audit_epoch else now_epoch + FULL_AUDIT_INTERVAL
     )
     with state_lock:
         runtime["last_full_audit_at"] = sync_status.get("last_full_audit_at")
@@ -1259,25 +1272,59 @@ def integrity_audit_worker_loop() -> None:
             worker_stop_event.wait(min(remaining, 300.0))
             continue
 
-        result = github_sync_engine().audit_local_store()
-        last_at = result.get("last_full_audit_at")
-        next_audit_epoch = time.time() + FULL_AUDIT_INTERVAL
-        with state_lock:
-            runtime["last_full_audit_at"] = last_at
-            runtime["next_full_audit_at"] = dt.datetime.fromtimestamp(next_audit_epoch, IRAN_TZ).isoformat(timespec="seconds")
-
-        if result.get("ok"):
+        started = time.monotonic()
+        if github_enabled():
             logger.info(
-                "Daily integrity audit passed • checked=%s • duration=%.2fs • next=24h",
-                result.get("files_checked", 0), result.get("duration_seconds", 0),
+                "Weekly full-history reconciliation starting • local + GitHub • five-minute path remains active-day only",
                 extra={"category": "AUDIT"},
             )
+            ok = publish_to_github_once(deep_audit=True)
+            status_after = github_sync_status()
+            last_at = status_after.get("last_full_audit_at")
+            if ok:
+                next_audit_epoch = time.time() + FULL_AUDIT_INTERVAL
+                logger.info(
+                    "Weekly full-history reconciliation passed • local/remote files=%s • duration=%.2fs • next=7d",
+                    status_after.get("local_files", 0), time.monotonic() - started,
+                    extra={"category": "AUDIT"},
+                )
+            else:
+                # If an ordinary sync already owned the lock, the deep pass did
+                # not start; retry once it has had time to finish. If a deep pass
+                # actually ran and failed, keep the seven-day cadence rather
+                # than turning failure handling into repeated full scans.
+                with state_lock:
+                    sync_busy = bool(runtime.get("sync_in_progress"))
+                retry_seconds = 300 if sync_busy else FULL_AUDIT_INTERVAL
+                next_audit_epoch = time.time() + retry_seconds
+                logger.error(
+                    "Weekly full-history reconciliation failed • next full attempt in %ss • previous successful audit marker retained",
+                    retry_seconds, extra={"category": "AUDIT"},
+                )
         else:
-            logger.warning(
-                "Daily integrity audit found issues • checked=%s • invalid=%s • next scheduled audit=24h",
-                result.get("files_checked", 0), len(result.get("invalid_files") or {}),
-                extra={"category": "AUDIT"},
-            )
+            # Keep local integrity checks useful on machines with no GitHub
+            # credentials. The GitHub repository's own weekly Action remains
+            # responsible for its online copy.
+            result = github_sync_engine().audit_local_store()
+            last_at = result.get("last_full_audit_at")
+            if result.get("ok"):
+                next_audit_epoch = time.time() + FULL_AUDIT_INTERVAL
+                logger.info(
+                    "Weekly local-only integrity audit passed • checked=%s • duration=%.2fs • next=7d",
+                    result.get("files_checked", 0), result.get("duration_seconds", 0),
+                    extra={"category": "AUDIT"},
+                )
+            else:
+                next_audit_epoch = time.time() + FULL_AUDIT_INTERVAL
+                logger.warning(
+                    "Weekly local-only integrity audit found issues • checked=%s • invalid=%s • next scheduled pass=7d",
+                    result.get("files_checked", 0), len(result.get("invalid_files") or {}),
+                    extra={"category": "AUDIT"},
+                )
+
+        with state_lock:
+            runtime["last_full_audit_at"] = last_at or runtime.get("last_full_audit_at")
+            runtime["next_full_audit_at"] = dt.datetime.fromtimestamp(next_audit_epoch, IRAN_TZ).isoformat(timespec="seconds")
 
 
 def start_worker() -> None:
@@ -1296,7 +1343,7 @@ def start_worker() -> None:
     if not integrity_audit_worker_started:
         integrity_audit_worker_started = True
         threading.Thread(target=integrity_audit_worker_loop, name="pysmarthome-integrity-audit", daemon=True).start()
-        logger.info("Local integrity auditor started • interval=%sh • independent of GitHub credentials", FULL_AUDIT_INTERVAL // 3600, extra={"category": "AUDIT"})
+        logger.info("Weekly full-history reconciliation scheduler started • interval=%sd • local-only fallback when GitHub is unavailable", FULL_AUDIT_INTERVAL // 86400, extra={"category": "AUDIT"})
     if not market_worker_started:
         load_market_cache()
         market_worker_started = True
@@ -1487,7 +1534,7 @@ def api_health():
     return jsonify({
         "ok": True,
         "service": "PySmartHome-PC",
-        "version": "4.7.0",
+        "version": "4.8.0",
         "schema_version": 6,
         "time": iso_now(),
         "timezone": "Asia/Tehran",
@@ -1545,7 +1592,7 @@ def api_diagnostics():
             market_source_stale = True
         market_source_stale = market_source_stale or bool((market_copy or {}).get("usd_stale", True) or (market_copy or {}).get("gold_stale", True))
         return jsonify({
-            "version": "4.7.0",
+            "version": "4.8.0",
             "generated_at": iso_now(),
             "uptime_seconds": max(0, int(time.time() - runtime["started_at"])),
             "poll_cycles": runtime["poll_cycles"],
@@ -1897,5 +1944,5 @@ if __name__ == "__main__":
     if HOST not in {"0.0.0.0", "::"}:
         logger.warning("Market LAN access is disabled • set PYSMART_HOME_LAN_ACCESS=1 and restart", extra={"category": "MARKET"})
     logger.info("Outage reference: today 13:00–15:00 • Friday skipped", extra={"category": "OUTAGE"})
-    logger.info("Runtime cadence: sensors=10s • GitHub sync=5m • full data audit=24h", extra={"category": "SYS"})
+    logger.info("Runtime cadence: sensors=10s • GitHub sync=5m • full data audit=7d", extra={"category": "SYS"})
     run_http_server()

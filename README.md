@@ -76,18 +76,19 @@ The project intentionally separates sensor firmware from the dashboard and serve
 - **Static-site compatible:** the public dashboard reads committed files and does not need a GitHub token in browser code.
 - **Extendable:** the JSON sensor endpoint is intentionally simple and the API/data formats are documented.
 
-## Latest runtime update (4.7.0)
+## Latest runtime update (4.8.0)
 
 - Sensor collection runs every **10 seconds**. The server log records successful sensor reads and poll errors.
-- GitHub reconciliation runs every **5 minutes**, publishes the current Iran-day CSV files with a required-file verification step, and records the exact files included in each successful transaction. A failed or unverified transaction never advances the successful-sync clock.
+- GitHub active-day publication runs every **5 minutes**. It reads only today's existing ESP32 CSV files, `status.json`, and the manifest; it does not recursively enumerate the repository, inspect historical CSV contents, or scan the local `data/` directory. Historical manifest entries are carried forward without revalidation and the existing Git `data/` subtree is preserved. A failed or unverified transaction never advances the successful-sync clock.
+- A full two-way local/GitHub history reconciliation runs **once every 7 days** when the PC is online. If GitHub credentials are absent, the PC falls back to a local offline audit. A separate repository-side GitHub Action also validates/recovers the committed history every Sunday at 00:17 UTC and can be started manually with `workflow_dispatch`. If a valid full-history manifest is missing, the fast path leaves it untouched rather than publishing an incomplete replacement.
 - GitHub Pages checks the age of the **last confirmed publish marker** and the newest sensor sample independently. Missing timestamps, stale samples, and future/clock-skewed timestamps are shown as unverified, delayed, or stale instead of being presented as fresh. Data fetches use unique query keys to avoid serving an old cached CSV/JSON copy.
 - A future-dated `status.json` is rejected by the reconciliation layer, so an old timestamp cannot win the status-file merge over a current snapshot. If the remote status file is corrupt and no manifest backup exists, a valid local status file is preserved rather than discarded.
-- The local 24-hour integrity auditor remains independent of GitHub. Sensor writes, GitHub sync, market data refresh, and integrity audit are separate workers.
+- The weekly worker performs full local↔GitHub reconciliation when connected and a local-only audit when credentials are unavailable. Sensor writes, five-minute active-day sync, market refresh, and weekly full-history work are separate workers.
 - ESP32 `/api/market` requests are logged individually, including stale-cache and unavailable-cache responses. The server-log console groups sensor, market, sync, and audit events and supports filtering and CSV export.
 - Market freshness is measured from the upstream ArzPulse `source_timestamp`, never from the time the PC or GitHub Action downloaded the file. A stale primary PySmartHome snapshot is rejected and the PC continues to ArzPulse fallback origins. The GitHub market workflow has a five-minute safety schedule plus event-driven dispatch; GitHub Pages displays the compact prices and source age instead of an empty local-only panel.
 - When applying an update to an existing installation, retain its `data/`, `.env`, and `config.txt` files. The release overlay deliberately excludes personal credentials and live data.
 
-See [the Persian 4.7.0 upgrade guide](UPDATE_4.7.0_FA.md) for safe upgrade steps.
+See [the Persian 4.8.0 upgrade guide](UPDATE_4.8.0_FA.md) for safe upgrade steps.
 
 ## Capabilities
 
@@ -109,7 +110,7 @@ See [the Persian 4.7.0 upgrade guide](UPDATE_4.7.0_FA.md) for safe upgrade steps
 
 - Reconciles the **entire local history**, including missed days after multi-day network outages; it does not depend on today’s file or a one-file-per-day upload trigger.
 - Merges valid sensor rows from both sides, de-duplicates identical measurements, preserves distinct readings even when timestamps match, and validates all supported JSON data.
-- Uses a SHA-256 manifest with Git blob recovery references to detect missing files and silent truncation/replacement. A daily GitHub Action repairs the repository from its own Git history; the local PC service repairs and republishes when connectivity returns.
+- Uses a SHA-256 manifest with Git blob recovery references to detect missing files and silent truncation/replacement. A weekly GitHub Action repairs the repository from its own Git history. The local PC performs active-day-only publication every five minutes and a full two-way local/GitHub history reconciliation once every seven days.
 - Sends all changed files and the manifest in one Git commit, retries transient failures and branch races, and never blocks sensor polling while GitHub is unavailable.
 - Caches validated file hashes and row counts; unchanged history is not parsed again on every cycle. The manifest is regenerated only when contents change.
 
@@ -507,9 +508,9 @@ The static dashboard is in the repository root and can be hosted with GitHub Pag
 4. Confirm the deployment succeeds in the Pages settings or Actions tab.
 5. The public dashboard URL is `https://mehrdadmb2.github.io/PySmartHome-PC/`.
 
-The local Python service performs a full-history, two-way reconciliation of every supported daily CSV plus `data/status.json` and `data/outage_schedule.json`. It scans all dates (not only today’s file), merges valid CSV rows, validates JSON, checks SHA-256 hashes against `data/sync_manifest.json`, restores missing local files from GitHub, and publishes missed local files after connectivity returns. A single Git Data API commit contains the entire repair batch and its manifest. The local worker retries network failures with bounded exponential backoff; sensor polling and local CSV writes continue independently.
+The ordinary five-minute local sync is strictly scoped to the current Iran-day CSV files and `data/status.json`. It does not enumerate, fetch, hash, parse, merge, or rewrite historical CSVs; historical manifest entries are carried forward unchanged. A separate weekly integrity pass and the weekly GitHub Action validate and repair historical data. The local worker retries network failures with bounded exponential backoff; sensor polling and local CSV writes continue independently.
 
-The **Daily data integrity and recovery** GitHub Action runs every 24 hours at 00:17 UTC and can also be started manually. It checks every managed file in the repository and restores deleted, invalid, or truncated files from verified Git objects / repository history. Enable **Settings → Actions → General → Workflow permissions → Read and write permissions** so the Action can commit repairs. The Action can only reach GitHub, not a PC behind a home router/NAT; the local server performs the complementary PC-side repair and upload. See [SETUP_FA.md](SETUP_FA.md) for deployment details and the limits of recovery.
+The **Weekly data integrity and recovery** GitHub Action runs weekly on Sunday at 00:17 UTC and can also be started manually. It checks every managed file in the repository and restores deleted, invalid, or truncated files from verified Git objects / repository history. Enable **Settings → Actions → General → Workflow permissions → Read and write permissions** so the Action can commit repairs. The Action can only reach GitHub, not a PC behind a home router/NAT; the local server performs the complementary PC-side repair and upload. See [SETUP_FA.md](SETUP_FA.md) for deployment details and the limits of recovery.
 
 **All committed `data/*.csv`, `status.json`, `outage_schedule.json`, and the integrity manifest are public in a public repository.** Do not store personal, safety-critical, or other confidential data in these files. Anyone can download a public CSV directly without opening the dashboard.
 
@@ -674,7 +675,7 @@ The S3 ticker shows the last known prices when available. Before the first succe
 | GitHub sync is disabled | No token configured | Add `PYSMART_GITHUB_TOKEN` or a private local `config.txt` and restart |
 | GitHub sync is retrying | Network outage, expired/under-scoped token, rate limit, or concurrent branch update | Check `/api/sync/status`, server `SYNC` logs, token `Contents: Read and write` permission, and retry after connectivity returns |
 | Local and remote CSVs differ | One side has newer rows or a previous sync was interrupted | Use **Reconcile now** or let the background worker retry; CSV rows are merged and republished as a batch |
-| A remote data file was deleted/truncated | Accidental edit or failed external write | Run **Daily data integrity and recovery** manually from Actions, then run local reconciliation; recovery requires a previously committed valid revision |
+| A remote data file was deleted/truncated | Accidental edit or failed external write | Run **Weekly data integrity and recovery** manually from Actions, then run local reconciliation; recovery requires a previously committed valid revision |
 | GitHub sync returns 401/403 | Token missing Contents permission, expired, or SSO/org restriction | Create a narrowly scoped token and verify repository/branch access |
 | Public data is stale but local is current | Publishing is disabled/failed or Pages data has not been committed | Check `publish_error`, server logs, repository `data/` files, and Actions/Pages status |
 | Charts do not render | CDN blocked/offline or Chart.js failed to load | Reconnect or open dev tools; table and CSV export remain available |
@@ -692,7 +693,7 @@ PySmartHome-PC/
 │   ├── ci.yml                     # Python tests and syntax validation
 │   ├── firmware-build.yml         # Arduino CLI compile checks for both boards
 │   ├── update-market-snapshot.yml # Five-minute compact market feed updater
-│   └── reconcile-data.yml         # Daily repository integrity/recovery action
+│   └── reconcile-data.yml         # Weekly repository integrity/recovery action
 ├── Board-Code/
 │   ├── esp32_hub/esp32_hub.ino    # ESP32 Hub: 128x64 OLED + DHT22
 │   └── esp32_s3/esp32_s3.ino      # ESP32-S3: 128x32 OLED + DHT22

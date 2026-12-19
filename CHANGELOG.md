@@ -1,3 +1,12 @@
+## 4.8.0 - 2026-12-19
+
+### Fundamental sync isolation
+- Replace recursive five-minute reconciliation with a strict active-day transaction. Normal sync reads only today's existing ESP32 CSVs, `status.json`, and the manifest; historical CSV contents and paths are not enumerated, fetched, hashed, parsed, merged, or rewritten.
+- Use shallow repository-root tree access plus per-file Contents API lookups for the selected targets; commit only those active-day files and the manifest while preserving the existing `data/` subtree.
+- Preserve historical manifest entries verbatim and update only entries for the files in the active-day scope.
+- Run a full two-way local/GitHub history reconciliation once every seven days; when credentials are absent, fall back to a local offline audit. Change the repository recovery Action from daily to weekly. Manual `workflow_dispatch` remains available.
+- Add regression coverage proving an ordinary five-minute sync never invokes full-history scanning and leaves historical files untouched.
+
 ## 4.7.0 - 2026-12-18
 
 ### Sensor and GitHub reliability
