@@ -1,24 +1,24 @@
 {
-  "generated_at": "2026-12-19T11:23:15+03:30",
+  "generated_at": "2026-12-19T11:28:15+03:30",
   "nodes": {
     "esp32_1": {
       "consecutive_failures": 0,
-      "humidity": 31.2,
-      "last_seen": "2026-12-19T11:23:10+03:30",
-      "latency_ms": 26,
+      "humidity": 31.3,
+      "last_seen": "2026-12-19T11:28:10+03:30",
+      "latency_ms": 35,
       "name": "Room 1 • Hub",
       "online": true,
-      "samples": 4887,
+      "samples": 4917,
       "temperature": 23.7
     },
     "esp32_s3": {
       "consecutive_failures": 0,
       "humidity": 21.3,
-      "last_seen": "2026-12-19T11:23:10+03:30",
-      "latency_ms": 18,
+      "last_seen": "2026-12-19T11:28:10+03:30",
+      "latency_ms": 20,
       "name": "Room 2 • Sensor S3",
       "online": true,
-      "samples": 4886,
+      "samples": 4916,
       "temperature": 26.9
     }
   },
@@ -27,31 +27,31 @@
     "active_day": "2026-12-19",
     "active_day_files": {
       "esp32_1_2026-12-19.csv": {
-        "rows": 4092,
-        "sha256": "f25e6937f8b03f6dc670584a8b7b21b24b4d0f83a21dc72aa2875f220e2f953b",
-        "size_bytes": 85970,
+        "rows": 4122,
+        "sha256": "a823ec5f1c9af11c83d69efb6217e912c34463513c836c951f315eb8020df4cf",
+        "size_bytes": 86600,
         "valid": true
       },
       "esp32_s3_2026-12-19.csv": {
-        "rows": 4092,
-        "sha256": "a0b802270f40d3ccaa2f748cb6549cf52f9850397e5c908666c4fa4ce550e20f",
-        "size_bytes": 85963,
+        "rows": 4122,
+        "sha256": "b45d94b601f4bfc88d307ea8d0c6e2fc5dc13c5e6e7808edcb3a3d5e8f308ba9",
+        "size_bytes": 86593,
         "valid": true
       }
     },
-    "last_poll": "2026-12-19T11:23:10+03:30",
-    "last_publish": "2026-12-19T11:22:36+03:30",
+    "last_poll": "2026-12-19T11:28:10+03:30",
+    "last_publish": "2026-12-19T11:27:37+03:30",
     "last_successful_sync_at": "2026-12-25T11:48:46Z",
-    "last_sync_attempt_at": "2026-12-19T11:23:15+03:30",
-    "last_sync_duration_seconds": 261.03,
+    "last_sync_attempt_at": "2026-12-19T11:28:15+03:30",
+    "last_sync_duration_seconds": 261.97,
     "last_sync_error": "GitHub HTTP 422 for PATCH git/refs/heads/main: Update is not a fast forward",
     "poll_interval_seconds": 10,
-    "publish_attempt_at": "2026-12-19T11:23:15+03:30",
+    "publish_attempt_at": "2026-12-19T11:28:15+03:30",
     "publish_interval_seconds": 300,
     "publish_ok": true,
-    "snapshot_created_at": "2026-12-19T11:23:15+03:30",
+    "snapshot_created_at": "2026-12-19T11:28:15+03:30",
     "sync_in_progress": true,
-    "uptime_seconds": 48936
+    "uptime_seconds": 49236
   },
   "thresholds": {
     "temperature_alert_c": 35.0
