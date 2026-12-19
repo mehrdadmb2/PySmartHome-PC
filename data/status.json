@@ -1,8 +1,8 @@
 {
-  "generated_at": "2026-12-19T14:33:16+03:30",
+  "generated_at": "2026-12-19T14:38:16+03:30",
   "nodes": {
     "esp32_1": {
-      "consecutive_failures": 199,
+      "consecutive_failures": 229,
       "humidity": 35.7,
       "last_seen": "2026-12-19T14:00:00+03:30",
       "latency_ms": 31,
@@ -12,7 +12,7 @@
       "temperature": 24.0
     },
     "esp32_s3": {
-      "consecutive_failures": 199,
+      "consecutive_failures": 229,
       "humidity": 27.9,
       "last_seen": "2026-12-19T14:00:00+03:30",
       "latency_ms": 20,
@@ -39,19 +39,19 @@
         "valid": true
       }
     },
-    "last_poll": "2026-12-19T14:33:14+03:30",
-    "last_publish": "2026-12-19T14:32:49+03:30",
+    "last_poll": "2026-12-19T14:38:14+03:30",
+    "last_publish": "2026-12-19T14:37:42+03:30",
     "last_successful_sync_at": "2026-12-25T11:48:46Z",
-    "last_sync_attempt_at": "2026-12-19T14:33:15+03:30",
-    "last_sync_duration_seconds": 273.8,
+    "last_sync_attempt_at": "2026-12-19T14:38:15+03:30",
+    "last_sync_duration_seconds": 266.97,
     "last_sync_error": "GitHub HTTP 422 for PATCH git/refs/heads/main: Update is not a fast forward",
     "poll_interval_seconds": 10,
-    "publish_attempt_at": "2026-12-19T14:33:15+03:30",
+    "publish_attempt_at": "2026-12-19T14:38:15+03:30",
     "publish_interval_seconds": 300,
     "publish_ok": true,
-    "snapshot_created_at": "2026-12-19T14:33:16+03:30",
+    "snapshot_created_at": "2026-12-19T14:38:16+03:30",
     "sync_in_progress": true,
-    "uptime_seconds": 60337
+    "uptime_seconds": 60637
   },
   "thresholds": {
     "temperature_alert_c": 35.0
