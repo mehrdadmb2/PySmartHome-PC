@@ -1,24 +1,24 @@
 {
-  "generated_at": "2026-12-21T00:09:44+03:30",
+  "generated_at": "2026-12-21T00:14:44+03:30",
   "nodes": {
     "esp32_1": {
       "consecutive_failures": 0,
       "humidity": 26.5,
-      "last_seen": "2026-12-21T00:09:44+03:30",
-      "latency_ms": 39,
+      "last_seen": "2026-12-21T00:14:44+03:30",
+      "latency_ms": 32,
       "name": "Room 1 • Hub",
       "online": true,
-      "samples": 1382,
+      "samples": 1412,
       "temperature": 28.4
     },
     "esp32_s3": {
       "consecutive_failures": 0,
-      "humidity": 19.4,
-      "last_seen": "2026-12-21T00:09:44+03:30",
-      "latency_ms": 31,
+      "humidity": 19.1,
+      "last_seen": "2026-12-21T00:14:44+03:30",
+      "latency_ms": 25,
       "name": "Room 2 • Sensor S3",
       "online": true,
-      "samples": 1382,
+      "samples": 1412,
       "temperature": 29.0
     }
   },
@@ -27,29 +27,29 @@
     "active_day": "2026-12-21",
     "active_day_files": {
       "esp32_1_2026-12-21.csv": {
-        "rows": 860,
-        "sha256": "16538566b7a5c44459e8e98b977d75a58e83b8fc7b6cb8e7bd9605d05d3d99f2",
-        "size_bytes": 18116,
+        "rows": 890,
+        "sha256": "f2589256afc8d38c2c5ac71dae3107c69e926d0395bfe5d587935ff9c0ab6908",
+        "size_bytes": 18746,
         "valid": true
       },
       "esp32_s3_2026-12-21.csv": {
-        "rows": 861,
-        "sha256": "ee10f02cd1a76b48949d773081189cc9d6a41eb7d66bc15b2d94fb067bbccdc6",
-        "size_bytes": 18137,
+        "rows": 891,
+        "sha256": "fc01626fe3ff6f76eeb810bd583e3175358abe16d099382cf25e6d69d758d90f",
+        "size_bytes": 18767,
         "valid": true
       }
     },
     "last_full_audit_at": "2026-12-24T12:08:46Z",
-    "last_poll": "2026-12-21T00:09:44+03:30",
-    "last_publish": "2026-12-21T00:04:57+03:30",
+    "last_poll": "2026-12-21T00:14:44+03:30",
+    "last_publish": "2026-12-21T00:09:57+03:30",
     "last_successful_sync_at": "2026-12-25T11:48:46Z",
-    "last_sync_attempt_at": "2026-12-21T00:09:44+03:30",
-    "last_sync_duration_seconds": 12.74,
+    "last_sync_attempt_at": "2026-12-21T00:14:44+03:30",
+    "last_sync_duration_seconds": 13.3,
     "last_sync_error": "GitHub HTTP 422 for PATCH git/refs/heads/main: Object does not exist",
     "last_sync_result": {
       "baseline_reconciled": 0,
-      "commit_sha": "e907b629f93101d7b0d8940e2ae92253928fafcf",
-      "completed_at": "2026-12-21T00:04:57+03:30",
+      "commit_sha": "e23fe311ebcee3e7ed8f484a56c65e43df276e7c",
+      "completed_at": "2026-12-21T00:09:57+03:30",
       "downloaded": 0,
       "full_audit": false,
       "merged": 3,
@@ -67,12 +67,12 @@
       ]
     },
     "poll_interval_seconds": 10,
-    "publish_attempt_at": "2026-12-21T00:09:44+03:30",
+    "publish_attempt_at": "2026-12-21T00:14:44+03:30",
     "publish_interval_seconds": 300,
     "publish_ok": true,
-    "snapshot_created_at": "2026-12-21T00:09:44+03:30",
+    "snapshot_created_at": "2026-12-21T00:14:44+03:30",
     "sync_in_progress": true,
-    "uptime_seconds": 13820
+    "uptime_seconds": 14120
   },
   "thresholds": {
     "temperature_alert_c": 35.0
