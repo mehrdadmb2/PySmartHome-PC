@@ -1,24 +1,24 @@
 {
-  "generated_at": "2026-12-20T05:54:37+03:30",
+  "generated_at": "2026-12-20T05:59:37+03:30",
   "nodes": {
     "esp32_1": {
       "consecutive_failures": 0,
       "humidity": 25.5,
-      "last_seen": "2026-12-20T05:54:34+03:30",
-      "latency_ms": 17,
+      "last_seen": "2026-12-20T05:59:34+03:30",
+      "latency_ms": 18,
       "name": "Room 1 • Hub",
       "online": true,
-      "samples": 3387,
-      "temperature": 26.2
+      "samples": 3417,
+      "temperature": 26.0
     },
     "esp32_s3": {
       "consecutive_failures": 0,
       "humidity": 16.9,
-      "last_seen": "2026-12-20T05:54:34+03:30",
-      "latency_ms": 16,
+      "last_seen": "2026-12-20T05:59:34+03:30",
+      "latency_ms": 13,
       "name": "Room 2 • Sensor S3",
       "online": true,
-      "samples": 3387,
+      "samples": 3417,
       "temperature": 28.5
     }
   },
@@ -27,29 +27,29 @@
     "active_day": "2026-12-20",
     "active_day_files": {
       "esp32_1_2026-12-20.csv": {
-        "rows": 2149,
-        "sha256": "ab7ba052d801de8abdabfd45bc112b29ebd07069c79038f73c6824adff407048",
-        "size_bytes": 45185,
+        "rows": 2179,
+        "sha256": "fb1bfc542459b95dcd0589c60d50c963a6f9781fe3cfef441983dd278b2e1d36",
+        "size_bytes": 45814,
         "valid": true
       },
       "esp32_s3_2026-12-20.csv": {
-        "rows": 2148,
-        "sha256": "d33e12f5cbb704c0bad9d5cc28faa22ddc41c7d6e75c8b9a2b49dd78d4427d51",
-        "size_bytes": 45163,
+        "rows": 2178,
+        "sha256": "cf33d8b39145231fd7f804b32b0c30e202faf2cab10047f1d676a3e7141057c1",
+        "size_bytes": 45793,
         "valid": true
       }
     },
     "last_full_audit_at": "2026-12-24T12:08:46Z",
-    "last_poll": "2026-12-20T05:54:34+03:30",
-    "last_publish": "2026-12-20T05:49:51+03:30",
+    "last_poll": "2026-12-20T05:59:34+03:30",
+    "last_publish": "2026-12-20T05:54:52+03:30",
     "last_successful_sync_at": "2026-12-25T11:48:46Z",
-    "last_sync_attempt_at": "2026-12-20T05:54:37+03:30",
-    "last_sync_duration_seconds": 14.34,
+    "last_sync_attempt_at": "2026-12-20T05:59:37+03:30",
+    "last_sync_duration_seconds": 14.72,
     "last_sync_error": "[WinError 5] Access is denied: 'D:\\\\PySmartHome-PC-main\\\\data\\\\.esp32_s3_2026-12-20.csv.13560.sync.tmp' -> 'D:\\\\PySmartHome-PC-main\\\\data\\\\esp32_s3_2026-12-20.csv'",
     "last_sync_result": {
       "baseline_reconciled": 0,
-      "commit_sha": "5b9dbcd12bf0eec44f4b7656fdcf956ff7cfc2b5",
-      "completed_at": "2026-12-20T05:49:51+03:30",
+      "commit_sha": "fb0390f5e4d70377ea81bef65f0a4d8642b5a87e",
+      "completed_at": "2026-12-20T05:54:52+03:30",
       "downloaded": 0,
       "full_audit": false,
       "merged": 3,
@@ -67,12 +67,12 @@
       ]
     },
     "poll_interval_seconds": 10,
-    "publish_attempt_at": "2026-12-20T05:54:37+03:30",
+    "publish_attempt_at": "2026-12-20T05:59:37+03:30",
     "publish_interval_seconds": 300,
     "publish_ok": true,
-    "snapshot_created_at": "2026-12-20T05:54:37+03:30",
+    "snapshot_created_at": "2026-12-20T05:59:37+03:30",
     "sync_in_progress": true,
-    "uptime_seconds": 33921
+    "uptime_seconds": 34221
   },
   "thresholds": {
     "temperature_alert_c": 35.0
