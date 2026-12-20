@@ -1,25 +1,25 @@
 {
-  "generated_at": "2026-12-20T12:44:38+03:30",
+  "generated_at": "2026-12-20T12:54:38+03:30",
   "nodes": {
     "esp32_1": {
       "consecutive_failures": 0,
-      "humidity": 25.0,
-      "last_seen": "2026-12-20T12:44:34+03:30",
-      "latency_ms": 16,
+      "humidity": 25.3,
+      "last_seen": "2026-12-20T12:54:34+03:30",
+      "latency_ms": 26,
       "name": "Room 1 • Hub",
       "online": true,
-      "samples": 5839,
-      "temperature": 27.5
+      "samples": 5899,
+      "temperature": 27.6
     },
     "esp32_s3": {
       "consecutive_failures": 0,
-      "humidity": 17.9,
-      "last_seen": "2026-12-20T12:44:34+03:30",
-      "latency_ms": 17,
+      "humidity": 17.8,
+      "last_seen": "2026-12-20T12:54:34+03:30",
+      "latency_ms": 32,
       "name": "Room 2 • Sensor S3",
       "online": true,
-      "samples": 5840,
-      "temperature": 29.0
+      "samples": 5900,
+      "temperature": 29.2
     }
   },
   "schema_version": 6,
@@ -27,52 +27,44 @@
     "active_day": "2026-12-20",
     "active_day_files": {
       "esp32_1_2026-12-20.csv": {
-        "rows": 4601,
-        "sha256": "c4b7cdc9ed7b9f805829a78f94dea5679a1cd5e6a75093aa9302f7d340ffea5f",
-        "size_bytes": 96676,
+        "rows": 4661,
+        "sha256": "a5fc1a0c7385eec41e223a8754df9c187281a4a62c520d4f12c6de072d365dcc",
+        "size_bytes": 97964,
         "valid": true
       },
       "esp32_s3_2026-12-20.csv": {
-        "rows": 4601,
-        "sha256": "b01f901bb591f8e8b47c9b2dd6362719e13e77b717d9749534d0dceaa4a94201",
-        "size_bytes": 96676,
+        "rows": 4661,
+        "sha256": "f4cedb5b48ab834572001029e031c27b52d802023c9c404927181f79a68d02ad",
+        "size_bytes": 97964,
         "valid": true
       }
     },
     "last_full_audit_at": "2026-12-24T12:08:46Z",
-    "last_poll": "2026-12-20T12:44:34+03:30",
-    "last_publish": "2026-12-20T12:39:55+03:30",
+    "last_poll": "2026-12-20T12:54:34+03:30",
+    "last_publish": "2026-12-20T12:49:42+03:30",
     "last_successful_sync_at": "2026-12-25T11:48:46Z",
-    "last_sync_attempt_at": "2026-12-20T12:44:38+03:30",
-    "last_sync_duration_seconds": 17.51,
-    "last_sync_error": "[WinError 5] Access is denied: 'D:\\\\PySmartHome-PC-main\\\\data\\\\.esp32_s3_2026-12-20.csv.13560.sync.tmp' -> 'D:\\\\PySmartHome-PC-main\\\\data\\\\esp32_s3_2026-12-20.csv'",
+    "last_sync_attempt_at": "2026-12-20T12:54:38+03:30",
+    "last_sync_duration_seconds": 4.79,
+    "last_sync_error": "GitHub request failed (GET contents/data/sync_manifest.json?ref=main): HTTPSConnectionPool(host='api.github.com', port=443): Max retries exceeded with url: /repos/mehrdadmb2/PySmartHome-PC/contents/data/sync_manifest.json?ref=main (Caused by NameResolutionError(\"HTTPSConnection(host='api.github.com', port=443): Failed to resolve 'api.github.com' ([Errno 11001] getaddrinfo failed)\"))",
     "last_sync_result": {
       "baseline_reconciled": 0,
-      "commit_sha": "7ab134c310d2ae402dc885ead2755b1ddd959b8a",
-      "completed_at": "2026-12-20T12:39:55+03:30",
+      "commit_sha": "",
+      "completed_at": "2026-12-20T12:49:42+03:30",
       "downloaded": 0,
       "full_audit": false,
-      "merged": 3,
-      "published_paths": [
-        "esp32_1_2026-12-20.csv",
-        "esp32_s3_2026-12-20.csv",
-        "status.json",
-        "sync_manifest.json"
-      ],
+      "merged": 0,
+      "published_paths": [],
       "recovered": 0,
-      "uploaded": 3,
-      "verified_required_files": [
-        "esp32_1_2026-12-20.csv",
-        "esp32_s3_2026-12-20.csv"
-      ]
+      "uploaded": 0,
+      "verified_required_files": []
     },
     "poll_interval_seconds": 10,
-    "publish_attempt_at": "2026-12-20T12:44:38+03:30",
+    "publish_attempt_at": "2026-12-20T12:54:38+03:30",
     "publish_interval_seconds": 300,
-    "publish_ok": true,
-    "snapshot_created_at": "2026-12-20T12:44:38+03:30",
+    "publish_ok": false,
+    "snapshot_created_at": "2026-12-20T12:54:38+03:30",
     "sync_in_progress": true,
-    "uptime_seconds": 58521
+    "uptime_seconds": 59121
   },
   "thresholds": {
     "temperature_alert_c": 35.0
