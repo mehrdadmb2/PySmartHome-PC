@@ -1,18 +1,18 @@
 {
-  "generated_at": "2026-12-21T17:24:46+03:30",
+  "generated_at": "2026-12-21T17:29:46+03:30",
   "nodes": {
     "esp32_1": {
       "consecutive_failures": 0,
-      "humidity": 42.0,
-      "last_seen": "2026-12-21T17:24:44+03:30",
+      "humidity": 40.2,
+      "last_seen": "2026-12-21T17:29:44+03:30",
       "latency_ms": 19,
       "name": "Room 1 • Hub",
       "online": true,
-      "samples": 4944,
-      "temperature": 23.9
+      "samples": 4974,
+      "temperature": 24.0
     },
     "esp32_s3": {
-      "consecutive_failures": 2665,
+      "consecutive_failures": 2695,
       "humidity": 22.1,
       "last_seen": "2026-12-21T10:00:24+03:30",
       "latency_ms": 42,
@@ -27,9 +27,9 @@
     "active_day": "2026-12-21",
     "active_day_files": {
       "esp32_1_2026-12-21.csv": {
-        "rows": 4422,
-        "sha256": "f8b35a6b7ee4aab06b76fed8c4e2852855f82e1e794e7497275bf31a33a882cb",
-        "size_bytes": 92912,
+        "rows": 4452,
+        "sha256": "0a19cb3ae920cd017359841a9d9a5e23b9e573e1f0fbaa5593b1451f0ce35fa2",
+        "size_bytes": 93547,
         "valid": true
       },
       "esp32_s3_2026-12-21.csv": {
@@ -40,37 +40,38 @@
       }
     },
     "last_full_audit_at": "2026-12-24T12:08:46Z",
-    "last_poll": "2026-12-21T17:24:38+03:30",
-    "last_publish": "2026-12-21T17:19:58+03:30",
+    "last_poll": "2026-12-21T17:29:38+03:30",
+    "last_publish": "2026-12-21T17:25:11+03:30",
     "last_successful_sync_at": "2026-12-25T11:48:46Z",
-    "last_sync_attempt_at": "2026-12-21T17:24:46+03:30",
-    "last_sync_duration_seconds": 12.48,
+    "last_sync_attempt_at": "2026-12-21T17:29:46+03:30",
+    "last_sync_duration_seconds": 25.52,
     "last_sync_error": "GitHub request failed (GET contents/data/sync_manifest.json?ref=main): HTTPSConnectionPool(host='api.github.com', port=443): Max retries exceeded with url: /repos/mehrdadmb2/PySmartHome-PC/contents/data/sync_manifest.json?ref=main (Caused by ConnectTimeoutError(<HTTPSConnection(host='api.github.com', port=443) at 0x2701c297750>, 'Connection to api.github.com timed out. (connect timeout=5)'))",
     "last_sync_result": {
       "baseline_reconciled": 0,
-      "commit_sha": "fa0374fe9aac2a2dbde2ced9c2242fda2c5f471b",
-      "completed_at": "2026-12-21T17:19:58+03:30",
+      "commit_sha": "ba3d2169bf4ed3c0f754575857d79f99cbc3b2de",
+      "completed_at": "2026-12-21T17:25:11+03:30",
       "downloaded": 0,
       "full_audit": false,
-      "merged": 1,
+      "merged": 2,
       "published_paths": [
+        "esp32_1_2026-12-21.csv",
         "status.json",
         "sync_manifest.json"
       ],
       "recovered": 0,
-      "uploaded": 1,
+      "uploaded": 2,
       "verified_required_files": [
         "esp32_1_2026-12-21.csv",
         "esp32_s3_2026-12-21.csv"
       ]
     },
     "poll_interval_seconds": 10,
-    "publish_attempt_at": "2026-12-21T17:24:46+03:30",
+    "publish_attempt_at": "2026-12-21T17:29:46+03:30",
     "publish_interval_seconds": 300,
     "publish_ok": true,
-    "snapshot_created_at": "2026-12-21T17:24:46+03:30",
+    "snapshot_created_at": "2026-12-21T17:29:46+03:30",
     "sync_in_progress": true,
-    "uptime_seconds": 75922
+    "uptime_seconds": 76222
   },
   "thresholds": {
     "temperature_alert_c": 35.0
