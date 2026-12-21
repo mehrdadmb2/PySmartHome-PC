@@ -1,8 +1,8 @@
 {
-  "generated_at": "2026-12-21T14:39:45+03:30",
+  "generated_at": "2026-12-21T14:44:45+03:30",
   "nodes": {
     "esp32_1": {
-      "consecutive_failures": 1675,
+      "consecutive_failures": 1705,
       "humidity": 31.5,
       "last_seen": "2026-12-21T10:00:24+03:30",
       "latency_ms": 20,
@@ -12,7 +12,7 @@
       "temperature": 24.2
     },
     "esp32_s3": {
-      "consecutive_failures": 1675,
+      "consecutive_failures": 1705,
       "humidity": 22.1,
       "last_seen": "2026-12-21T10:00:24+03:30",
       "latency_ms": 42,
@@ -40,16 +40,16 @@
       }
     },
     "last_full_audit_at": "2026-12-24T12:08:46Z",
-    "last_poll": "2026-12-21T14:39:38+03:30",
-    "last_publish": "2026-12-21T14:34:57+03:30",
+    "last_poll": "2026-12-21T14:44:38+03:30",
+    "last_publish": "2026-12-21T14:39:57+03:30",
     "last_successful_sync_at": "2026-12-25T11:48:46Z",
-    "last_sync_attempt_at": "2026-12-21T14:39:45+03:30",
-    "last_sync_duration_seconds": 12.21,
+    "last_sync_attempt_at": "2026-12-21T14:44:45+03:30",
+    "last_sync_duration_seconds": 12.2,
     "last_sync_error": "GitHub request failed (GET contents/data/sync_manifest.json?ref=main): HTTPSConnectionPool(host='api.github.com', port=443): Max retries exceeded with url: /repos/mehrdadmb2/PySmartHome-PC/contents/data/sync_manifest.json?ref=main (Caused by ConnectTimeoutError(<HTTPSConnection(host='api.github.com', port=443) at 0x2701c297750>, 'Connection to api.github.com timed out. (connect timeout=5)'))",
     "last_sync_result": {
       "baseline_reconciled": 0,
-      "commit_sha": "5cfa6f29a98f2a9191ddf5e5ec09d8c6cdf137ef",
-      "completed_at": "2026-12-21T14:34:57+03:30",
+      "commit_sha": "28ddbf2638fd31d76057d96076a9651676e1f951",
+      "completed_at": "2026-12-21T14:39:57+03:30",
       "downloaded": 0,
       "full_audit": false,
       "merged": 1,
@@ -65,12 +65,12 @@
       ]
     },
     "poll_interval_seconds": 10,
-    "publish_attempt_at": "2026-12-21T14:39:45+03:30",
+    "publish_attempt_at": "2026-12-21T14:44:45+03:30",
     "publish_interval_seconds": 300,
     "publish_ok": true,
-    "snapshot_created_at": "2026-12-21T14:39:45+03:30",
+    "snapshot_created_at": "2026-12-21T14:44:45+03:30",
     "sync_in_progress": true,
-    "uptime_seconds": 66022
+    "uptime_seconds": 66322
   },
   "thresholds": {
     "temperature_alert_c": 35.0
