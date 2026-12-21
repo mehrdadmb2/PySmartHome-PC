@@ -1,25 +1,25 @@
 {
-  "generated_at": "2026-12-21T17:54:47+03:30",
+  "generated_at": "2026-12-21T18:03:36+03:30",
   "nodes": {
     "esp32_1": {
       "consecutive_failures": 0,
       "humidity": 44.1,
-      "last_seen": "2026-12-21T17:54:44+03:30",
-      "latency_ms": 24,
+      "last_seen": "2026-12-21T18:03:36+03:30",
+      "latency_ms": 40,
       "name": "Room 1 • Hub",
       "online": true,
-      "samples": 5124,
+      "samples": 3,
       "temperature": 24.0
     },
     "esp32_s3": {
       "consecutive_failures": 0,
-      "humidity": 34.0,
-      "last_seen": "2026-12-21T17:54:44+03:30",
-      "latency_ms": 18,
+      "humidity": 33.5,
+      "last_seen": "2026-12-21T18:03:36+03:30",
+      "latency_ms": 14,
       "name": "Room 2 • Sensor S3",
       "online": true,
-      "samples": 4945,
-      "temperature": 26.5
+      "samples": 3,
+      "temperature": 26.6
     }
   },
   "schema_version": 6,
@@ -27,51 +27,33 @@
     "active_day": "2026-12-21",
     "active_day_files": {
       "esp32_1_2026-12-21.csv": {
-        "rows": 4602,
-        "sha256": "67bcdc38be588c90f97932abcbe03957853660ebae4dd2932da5ac319ba5518a",
-        "size_bytes": 96697,
+        "rows": 4631,
+        "sha256": "ec0add75e643bd184e90613e00e0d4dbb61aa06fc6633b6b33d8c2584007a3b9",
+        "size_bytes": 97305,
         "valid": true
       },
       "esp32_s3_2026-12-21.csv": {
-        "rows": 4424,
-        "sha256": "6f300b4a08ae1da64e520c6d4164d1a1a144e7918435cc128a84cf62451aec3a",
-        "size_bytes": 92956,
+        "rows": 4453,
+        "sha256": "63d30c58cedcce11b4dbf8182b7c86c8c8cd2670b24dd6b16f6773e85913415c",
+        "size_bytes": 93567,
         "valid": true
       }
     },
     "last_full_audit_at": "2026-12-24T12:08:46Z",
-    "last_poll": "2026-12-21T17:54:44+03:30",
-    "last_publish": "2026-12-21T17:50:04+03:30",
+    "last_poll": "2026-12-21T18:03:36+03:30",
+    "last_publish": null,
     "last_successful_sync_at": "2026-12-25T11:48:46Z",
-    "last_sync_attempt_at": "2026-12-21T17:54:46+03:30",
-    "last_sync_duration_seconds": 18.6,
-    "last_sync_error": "GitHub request failed (GET contents/data/sync_manifest.json?ref=main): HTTPSConnectionPool(host='api.github.com', port=443): Max retries exceeded with url: /repos/mehrdadmb2/PySmartHome-PC/contents/data/sync_manifest.json?ref=main (Caused by ConnectTimeoutError(<HTTPSConnection(host='api.github.com', port=443) at 0x2701c297750>, 'Connection to api.github.com timed out. (connect timeout=5)'))",
-    "last_sync_result": {
-      "baseline_reconciled": 0,
-      "commit_sha": "38db086ea6b6305a767eff1d069c39d995c853a5",
-      "completed_at": "2026-12-21T17:50:04+03:30",
-      "downloaded": 0,
-      "full_audit": false,
-      "merged": 2,
-      "published_paths": [
-        "esp32_1_2026-12-21.csv",
-        "status.json",
-        "sync_manifest.json"
-      ],
-      "recovered": 0,
-      "uploaded": 2,
-      "verified_required_files": [
-        "esp32_1_2026-12-21.csv",
-        "esp32_s3_2026-12-21.csv"
-      ]
-    },
+    "last_sync_attempt_at": "2026-12-21T18:03:36+03:30",
+    "last_sync_duration_seconds": null,
+    "last_sync_error": "GitHub request failed (GET contents/data/sync_manifest.json?ref=main): HTTPSConnectionPool(host='api.github.com', port=443): Max retries exceeded with url: /repos/mehrdadmb2/PySmartHome-PC/contents/data/sync_manifest.json?ref=main (Caused by NameResolutionError(\"HTTPSConnection(host='api.github.com', port=443): Failed to resolve 'api.github.com' ([Errno 11001] getaddrinfo failed)\"))",
+    "last_sync_result": {},
     "poll_interval_seconds": 10,
-    "publish_attempt_at": "2026-12-21T17:54:46+03:30",
+    "publish_attempt_at": "2026-12-21T18:03:36+03:30",
     "publish_interval_seconds": 300,
-    "publish_ok": true,
-    "snapshot_created_at": "2026-12-21T17:54:47+03:30",
+    "publish_ok": null,
+    "snapshot_created_at": "2026-12-21T18:03:36+03:30",
     "sync_in_progress": true,
-    "uptime_seconds": 77724
+    "uptime_seconds": 20
   },
   "thresholds": {
     "temperature_alert_c": 35.0
