@@ -1,25 +1,25 @@
 {
-  "generated_at": "2026-12-21T03:44:44+03:30",
+  "generated_at": "2026-12-21T03:49:44+03:30",
   "nodes": {
     "esp32_1": {
       "consecutive_failures": 0,
-      "humidity": 25.0,
-      "last_seen": "2026-12-21T03:44:44+03:30",
-      "latency_ms": 17,
+      "humidity": 24.9,
+      "last_seen": "2026-12-21T03:49:44+03:30",
+      "latency_ms": 18,
       "name": "Room 1 • Hub",
       "online": true,
-      "samples": 2672,
-      "temperature": 28.4
+      "samples": 2702,
+      "temperature": 28.3
     },
     "esp32_s3": {
       "consecutive_failures": 0,
       "humidity": 17.8,
-      "last_seen": "2026-12-21T03:44:44+03:30",
+      "last_seen": "2026-12-21T03:49:44+03:30",
       "latency_ms": 16,
       "name": "Room 2 • Sensor S3",
       "online": true,
-      "samples": 2671,
-      "temperature": 28.8
+      "samples": 2701,
+      "temperature": 28.9
     }
   },
   "schema_version": 6,
@@ -27,29 +27,29 @@
     "active_day": "2026-12-21",
     "active_day_files": {
       "esp32_1_2026-12-21.csv": {
-        "rows": 2150,
-        "sha256": "138aac164e696fb3ddd6dd963bc78f6eb171fb406d08f43db6ad19dcbbcc0d99",
-        "size_bytes": 45206,
+        "rows": 2180,
+        "sha256": "7aba73d6b438b0eaf483e744866c86b8f859f32b8a394aa9c0b8c777ecbf2cca",
+        "size_bytes": 45836,
         "valid": true
       },
       "esp32_s3_2026-12-21.csv": {
-        "rows": 2150,
-        "sha256": "5b24f01db3bbea8032eee8aa5f5cfb436b39853e297a45785f5919be08220eb1",
-        "size_bytes": 45206,
+        "rows": 2180,
+        "sha256": "b3455717b763d0a30141554c6e4fe441e78f09de70ca2076b9ea77ff041ee2cd",
+        "size_bytes": 45836,
         "valid": true
       }
     },
     "last_full_audit_at": "2026-12-24T12:08:46Z",
-    "last_poll": "2026-12-21T03:44:44+03:30",
-    "last_publish": "2026-12-21T03:39:59+03:30",
+    "last_poll": "2026-12-21T03:49:44+03:30",
+    "last_publish": "2026-12-21T03:44:59+03:30",
     "last_successful_sync_at": "2026-12-25T11:48:46Z",
-    "last_sync_attempt_at": "2026-12-21T03:44:44+03:30",
-    "last_sync_duration_seconds": 14.72,
+    "last_sync_attempt_at": "2026-12-21T03:49:44+03:30",
+    "last_sync_duration_seconds": 14.82,
     "last_sync_error": "GitHub HTTP 422 for POST git/trees: tree.sha b52884f1dcde64440a08de47cf2663430f089225 is not a valid tree",
     "last_sync_result": {
       "baseline_reconciled": 0,
-      "commit_sha": "4bf7b5ac2016649a91f406a3d20dda5176fec928",
-      "completed_at": "2026-12-21T03:39:59+03:30",
+      "commit_sha": "828f8dc16a8840ec98cc6aaac83a01e591fbe251",
+      "completed_at": "2026-12-21T03:44:59+03:30",
       "downloaded": 0,
       "full_audit": false,
       "merged": 3,
@@ -67,12 +67,12 @@
       ]
     },
     "poll_interval_seconds": 10,
-    "publish_attempt_at": "2026-12-21T03:44:44+03:30",
+    "publish_attempt_at": "2026-12-21T03:49:44+03:30",
     "publish_interval_seconds": 300,
     "publish_ok": true,
-    "snapshot_created_at": "2026-12-21T03:44:44+03:30",
+    "snapshot_created_at": "2026-12-21T03:49:44+03:30",
     "sync_in_progress": true,
-    "uptime_seconds": 26721
+    "uptime_seconds": 27021
   },
   "thresholds": {
     "temperature_alert_c": 35.0
