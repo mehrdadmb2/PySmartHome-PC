@@ -1,8 +1,8 @@
 {
-  "generated_at": "2026-12-21T12:29:45+03:30",
+  "generated_at": "2026-12-21T12:39:45+03:30",
   "nodes": {
     "esp32_1": {
-      "consecutive_failures": 895,
+      "consecutive_failures": 955,
       "humidity": 31.5,
       "last_seen": "2026-12-21T10:00:24+03:30",
       "latency_ms": 20,
@@ -12,7 +12,7 @@
       "temperature": 24.2
     },
     "esp32_s3": {
-      "consecutive_failures": 895,
+      "consecutive_failures": 955,
       "humidity": 22.1,
       "last_seen": "2026-12-21T10:00:24+03:30",
       "latency_ms": 42,
@@ -40,37 +40,31 @@
       }
     },
     "last_full_audit_at": "2026-12-24T12:08:46Z",
-    "last_poll": "2026-12-21T12:29:38+03:30",
-    "last_publish": "2026-12-21T12:24:58+03:30",
+    "last_poll": "2026-12-21T12:39:38+03:30",
+    "last_publish": "2026-12-21T12:35:14+03:30",
     "last_successful_sync_at": "2026-12-25T11:48:46Z",
-    "last_sync_attempt_at": "2026-12-21T12:29:45+03:30",
-    "last_sync_duration_seconds": 12.72,
-    "last_sync_error": "GitHub request failed (GET contents/data/sync_manifest.json?ref=main): HTTPSConnectionPool(host='api.github.com', port=443): Max retries exceeded with url: /repos/mehrdadmb2/PySmartHome-PC/contents/data/sync_manifest.json?ref=main (Caused by NameResolutionError(\"HTTPSConnection(host='api.github.com', port=443): Failed to resolve 'api.github.com' ([Errno 11001] getaddrinfo failed)\"))",
+    "last_sync_attempt_at": "2026-12-21T12:39:45+03:30",
+    "last_sync_duration_seconds": 28.8,
+    "last_sync_error": "GitHub request failed (GET contents/data/sync_manifest.json?ref=main): HTTPSConnectionPool(host='api.github.com', port=443): Max retries exceeded with url: /repos/mehrdadmb2/PySmartHome-PC/contents/data/sync_manifest.json?ref=main (Caused by ConnectTimeoutError(<HTTPSConnection(host='api.github.com', port=443) at 0x2701c297750>, 'Connection to api.github.com timed out. (connect timeout=5)'))",
     "last_sync_result": {
       "baseline_reconciled": 0,
-      "commit_sha": "d506ebf25de1676905cb09df01df2ed31b05dc5f",
-      "completed_at": "2026-12-21T12:24:58+03:30",
+      "commit_sha": "",
+      "completed_at": "2026-12-21T12:35:14+03:30",
       "downloaded": 0,
       "full_audit": false,
-      "merged": 1,
-      "published_paths": [
-        "status.json",
-        "sync_manifest.json"
-      ],
+      "merged": 0,
+      "published_paths": [],
       "recovered": 0,
-      "uploaded": 1,
-      "verified_required_files": [
-        "esp32_1_2026-12-21.csv",
-        "esp32_s3_2026-12-21.csv"
-      ]
+      "uploaded": 0,
+      "verified_required_files": []
     },
     "poll_interval_seconds": 10,
-    "publish_attempt_at": "2026-12-21T12:29:45+03:30",
+    "publish_attempt_at": "2026-12-21T12:39:45+03:30",
     "publish_interval_seconds": 300,
-    "publish_ok": true,
-    "snapshot_created_at": "2026-12-21T12:29:45+03:30",
+    "publish_ok": false,
+    "snapshot_created_at": "2026-12-21T12:39:45+03:30",
     "sync_in_progress": true,
-    "uptime_seconds": 58222
+    "uptime_seconds": 58822
   },
   "thresholds": {
     "temperature_alert_c": 35.0
