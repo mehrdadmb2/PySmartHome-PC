@@ -1,24 +1,24 @@
 {
-  "generated_at": "2026-12-22T18:18:38+03:30",
+  "generated_at": "2026-12-22T18:23:38+03:30",
   "nodes": {
     "esp32_1": {
       "consecutive_failures": 0,
-      "humidity": 29.6,
-      "last_seen": "2026-12-22T18:18:36+03:30",
-      "latency_ms": 17,
+      "humidity": 30.0,
+      "last_seen": "2026-12-22T18:23:36+03:30",
+      "latency_ms": 14,
       "name": "Room 1 • Hub",
       "online": true,
-      "samples": 6502,
-      "temperature": 22.8
+      "samples": 6532,
+      "temperature": 22.9
     },
     "esp32_s3": {
       "consecutive_failures": 0,
-      "humidity": 18.9,
-      "last_seen": "2026-12-22T18:18:36+03:30",
-      "latency_ms": 12,
+      "humidity": 19.1,
+      "last_seen": "2026-12-22T18:23:36+03:30",
+      "latency_ms": 17,
       "name": "Room 2 • Sensor S3",
       "online": true,
-      "samples": 6504,
+      "samples": 6534,
       "temperature": 27.6
     }
   },
@@ -27,29 +27,29 @@
     "active_day": "2026-12-22",
     "active_day_files": {
       "esp32_1_2026-12-22.csv": {
-        "rows": 4386,
-        "sha256": "9f343d960a2187612766a224a645570a39c92849677e09ad4cf97076eeffac81",
-        "size_bytes": 92161,
+        "rows": 4416,
+        "sha256": "84402d12aa4515b215928d8308257749f12b032aac224cd42ca60cbffb3d863b",
+        "size_bytes": 92791,
         "valid": true
       },
       "esp32_s3_2026-12-22.csv": {
-        "rows": 4387,
-        "sha256": "14ae60025019de2c13cdef8064f88984ee867efa7e1ae4e5a473202fe632e75f",
-        "size_bytes": 92182,
+        "rows": 4417,
+        "sha256": "bca78f2f78fa3b288e2db34034ed130c12b86c16234808b9821d4a6248870c7f",
+        "size_bytes": 92812,
         "valid": true
       }
     },
     "last_full_audit_at": "2026-12-24T12:08:46Z",
-    "last_poll": "2026-12-22T18:18:36+03:30",
-    "last_publish": "2026-12-22T18:13:56+03:30",
+    "last_poll": "2026-12-22T18:23:36+03:30",
+    "last_publish": "2026-12-22T18:18:57+03:30",
     "last_successful_sync_at": "2026-12-25T11:48:46Z",
-    "last_sync_attempt_at": "2026-12-22T18:18:38+03:30",
-    "last_sync_duration_seconds": 18.08,
+    "last_sync_attempt_at": "2026-12-22T18:23:38+03:30",
+    "last_sync_duration_seconds": 18.45,
     "last_sync_error": "GitHub request failed (GET contents/data/sync_manifest.json?ref=main): HTTPSConnectionPool(host='api.github.com', port=443): Max retries exceeded with url: /repos/mehrdadmb2/PySmartHome-PC/contents/data/sync_manifest.json?ref=main (Caused by NameResolutionError(\"HTTPSConnection(host='api.github.com', port=443): Failed to resolve 'api.github.com' ([Errno 11001] getaddrinfo failed)\"))",
     "last_sync_result": {
       "baseline_reconciled": 0,
-      "commit_sha": "84095b0f72f059c4e1f90659c7be824d166672cd",
-      "completed_at": "2026-12-22T18:13:56+03:30",
+      "commit_sha": "04959d811b46f74b5ca3488b0e5ad38207fab83e",
+      "completed_at": "2026-12-22T18:18:57+03:30",
       "downloaded": 0,
       "full_audit": false,
       "merged": 3,
@@ -67,12 +67,12 @@
       ]
     },
     "poll_interval_seconds": 10,
-    "publish_attempt_at": "2026-12-22T18:18:38+03:30",
+    "publish_attempt_at": "2026-12-22T18:23:38+03:30",
     "publish_interval_seconds": 300,
     "publish_ok": true,
-    "snapshot_created_at": "2026-12-22T18:18:38+03:30",
+    "snapshot_created_at": "2026-12-22T18:23:38+03:30",
     "sync_in_progress": true,
-    "uptime_seconds": 87322
+    "uptime_seconds": 87622
   },
   "thresholds": {
     "temperature_alert_c": 35.0
