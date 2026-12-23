@@ -58,6 +58,7 @@ jobs:
           node --check bg.js
           node --check analytics-loader.js
           node --check sw.js
+          node tests/test_public_freshness.mjs
 
   firmware-build:
     name: Compile ESP32 Hub and ESP32-S3
