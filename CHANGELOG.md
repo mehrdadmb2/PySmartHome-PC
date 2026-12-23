@@ -1,4 +1,4 @@
-## 5.1.0 - 2026-12-23
+## 5.1.1 - 2026-12-23
 
 - Run an immediate trusted-time data recovery pass at startup; the recurring seven-day audit is no longer a gate for repair.
 - Preserve every suspect original CSV byte-for-byte in `data/_quarantine/` before repair or isolation; keep quarantine out of GitHub data sync.

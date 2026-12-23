@@ -104,7 +104,7 @@ class GitHubSyncEngine:
             "Accept": "application/vnd.github+json",
             "Authorization": f"Bearer {self.token}",
             "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "PySmartHome-PC/5.1.0",
+            "User-Agent": "PySmartHome-PC/5.1.1",
         }
 
     def _now_utc(self) -> dt.datetime:
@@ -648,8 +648,14 @@ class GitHubSyncEngine:
                 return None
         return None
 
-    @staticmethod
-    def _merge(name: str, local_raw: bytes | None, remote_raw: bytes | None) -> bytes | None:
+    def _merge(self, name: str, local_raw: bytes | None, remote_raw: bytes | None) -> bytes | None:
+        """Merge two copies using this engine's trusted-clock-aware JSON rules.
+
+        This must remain an instance method: JSON merges require the engine's
+        trusted clock via ``_merge_json_data``. A staticmethod here caused
+        ``NameError: self is not defined`` whenever status/outage JSON differed,
+        aborting both active-day and full-history reconciliation.
+        """
         if local_raw is not None and remote_raw is not None:
             if hashlib.sha256(local_raw).digest() == hashlib.sha256(remote_raw).digest():
                 return local_raw

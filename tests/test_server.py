@@ -53,7 +53,7 @@ def test_health_has_version_and_timezone(client):
     data = response.get_json()
     assert data["ok"] is True
     assert data["timezone"] == "Asia/Tehran"
-    assert data["version"] == "5.1.0"
+    assert data["version"] == "5.1.1"
 
 
 def test_sensor_payload_accepts_supported_firmware_keys():
@@ -466,7 +466,7 @@ def test_market_endpoint_records_individual_board_stale_price_delivery(client, m
     }
     monkeypatch.setattr(server, "market_snapshot", payload)
     monkeypatch.setattr(server, "market_snapshot_fetched_at", server.time.monotonic())
-    response = client.get("/api/market", headers={"User-Agent": "PySmartHome-PC/5.1.0 ESP32-market-client"}, environ_base={"REMOTE_ADDR": board_ip})
+    response = client.get("/api/market", headers={"User-Agent": "PySmartHome-PC/5.1.1 ESP32-market-client"}, environ_base={"REMOTE_ADDR": board_ip})
     assert response.status_code == 200
     assert response.get_json()["usd_toman"] == 291_993
     assert server.market_device_health[board]["last_state"] == "stale"
@@ -565,7 +565,7 @@ def test_esp32_market_fetch_is_recorded_in_server_log(client, monkeypatch):
     }
     monkeypatch.setattr(server, "market_snapshot", payload)
     monkeypatch.setattr(server, "market_snapshot_fetched_at", server.time.monotonic())
-    response = client.get("/api/market", headers={"User-Agent": "PySmartHome-PC/5.1.0 ESP32-market-client"})
+    response = client.get("/api/market", headers={"User-Agent": "PySmartHome-PC/5.1.1 ESP32-market-client"})
     assert response.status_code == 200
     logs = client.get("/api/logs?after=0&limit=1000").get_json()["logs"]
     assert any(row["category"] == "MARKET" and "received fresh prices" in row["message"] for row in logs)
@@ -596,7 +596,7 @@ def test_market_endpoint_logs_sensor_fetch_success(client, monkeypatch):
     monkeypatch.setattr(server, "market_snapshot", payload)
     monkeypatch.setattr(server, "market_snapshot_fetched_at", server.time.monotonic())
     before = server.log_buffer.snapshot()["latest_id"]
-    response = client.get("/api/market", headers={"User-Agent": "PySmartHome-PC/5.1.0 ESP32-market-client"})
+    response = client.get("/api/market", headers={"User-Agent": "PySmartHome-PC/5.1.1 ESP32-market-client"})
     assert response.status_code == 200
     assert server.runtime["market_sensor_requests"] >= 1
     assert server.runtime["market_sensor_successes"] >= 1
@@ -608,7 +608,7 @@ def test_market_endpoint_logs_sensor_fetch_when_cache_is_unavailable(client, mon
     monkeypatch.setattr(server, "market_snapshot", None)
     monkeypatch.setattr(server, "market_snapshot_error", "source unavailable")
     before = server.log_buffer.snapshot()["latest_id"]
-    response = client.get("/api/market", headers={"User-Agent": "PySmartHome-PC/5.1.0 ESP32-market-client"})
+    response = client.get("/api/market", headers={"User-Agent": "PySmartHome-PC/5.1.1 ESP32-market-client"})
     assert response.status_code == 503
     assert server.runtime["market_sensor_failures"] >= 1
     entries = server.log_buffer.snapshot(after_id=before)["logs"]

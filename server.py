@@ -335,6 +335,7 @@ logger.addHandler(log_buffer)
 state_lock = threading.RLock()
 data_lock = threading.RLock()
 github_lock = threading.Lock()
+# One exclusive lock serializes sensor-data maintenance and GitHub commits.
 sync_lock = threading.Lock()
 worker_started = False
 sync_worker_started = False
@@ -662,7 +663,7 @@ def read_samples(board: str, date_value: str) -> list[dict[str, Any]]:
 # without sharing mutable requests.Session state with each other or GitHub sync.
 sensor_sessions = {board: requests.Session() for board in BOARDS}
 for _sensor_session in sensor_sessions.values():
-    _sensor_session.headers.update({"User-Agent": "PySmartHome-PC/5.1.0"})
+    _sensor_session.headers.update({"User-Agent": "PySmartHome-PC/5.1.1"})
 github_session = requests.Session()
 
 
@@ -941,7 +942,7 @@ def build_status_snapshot() -> dict[str, Any]:
         }
 
 
-def publish_to_github_once(deep_audit: bool = False) -> bool:
+def publish_to_github_once(deep_audit: bool = False, *, lock_already_acquired: bool = False) -> bool:
     """Reconcile local/GitHub data without ever pausing sensor collection.
 
     The current Iran-day CSVs are explicitly supplied as required publication
@@ -974,7 +975,7 @@ def publish_to_github_once(deep_audit: bool = False) -> bool:
     # Acquire ownership before marking the worker active. A manual click/API
     # request must never clear the status of a sync already running in the
     # background worker.
-    if not sync_lock.acquire(blocking=False):
+    if not lock_already_acquired and not sync_lock.acquire(blocking=False):
         logger.warning("GitHub sync cycle skipped • another reconciliation still owns the sync lock", extra={"category": "SYNC"})
         return False
 
@@ -982,39 +983,39 @@ def publish_to_github_once(deep_audit: bool = False) -> bool:
         runtime["sync_in_progress"] = True
         runtime["sync_started_at"] = attempt_at
 
-    ensure_startup_data_repair()
-    active_day = today().isoformat()
-    required_files: list[str] = []
-    active_summary: list[str] = []
-    for board in BOARDS:
-        path = csv_path(board, active_day)
-        # Always include both current-day filenames. If a local file is missing,
-        # the fast sync can restore its verified GitHub copy instead of silently
-        # omitting it from the sync scope.
-        required_files.append(path.name)
-        try:
-            with data_lock:
-                raw = path.read_bytes() if path.is_file() else b""
-            if raw:
-                try:
-                    active_rows = len(parse_sensor_csv(raw))
-                    active_summary.append(f"{path.name}:{active_rows} rows")
-                except ValueError:
-                    active_summary.append(f"{path.name}:INVALID")
-                    logger.warning("GitHub sync will quarantine/recover the current-day sensor file", extra={"category": "SYNC"})
-            else:
-                active_summary.append(f"{path.name}:MISSING (remote recovery enabled)")
-        except OSError:
-            active_summary.append(f"{path.name}:UNREADABLE (remote recovery enabled)")
-            logger.warning("GitHub sync will attempt recovery of unreadable current-day file • %s", path.name, extra={"category": "SYNC"})
-
-    logger.debug(
-        "GitHub sync cycle started • interval=%ss • Iran day=%s • current-day files=%s",
-        PUBLISH_INTERVAL, active_day, ", ".join(active_summary) if active_summary else "none yet",
-        extra={"category": "SYNC"},
-    )
-
     try:
+        ensure_startup_data_repair()
+        active_day = today().isoformat()
+        required_files: list[str] = []
+        active_summary: list[str] = []
+        for board in BOARDS:
+            path = csv_path(board, active_day)
+            # Always include both current-day filenames. If a local file is missing,
+            # the fast sync can restore its verified GitHub copy instead of silently
+            # omitting it from the sync scope.
+            required_files.append(path.name)
+            try:
+                with data_lock:
+                    raw = path.read_bytes() if path.is_file() else b""
+                if raw:
+                    try:
+                        active_rows = len(parse_sensor_csv(raw))
+                        active_summary.append(f"{path.name}:{active_rows} rows")
+                    except ValueError:
+                        active_summary.append(f"{path.name}:INVALID")
+                        logger.warning("GitHub sync will quarantine/recover the current-day sensor file", extra={"category": "SYNC"})
+                else:
+                    active_summary.append(f"{path.name}:MISSING (remote recovery enabled)")
+            except OSError:
+                active_summary.append(f"{path.name}:UNREADABLE (remote recovery enabled)")
+                logger.warning("GitHub sync will attempt recovery of unreadable current-day file • %s", path.name, extra={"category": "SYNC"})
+
+        logger.debug(
+            "GitHub sync cycle started • interval=%ss • Iran day=%s • current-day files=%s",
+            PUBLISH_INTERVAL, active_day, ", ".join(active_summary) if active_summary else "none yet",
+            extra={"category": "SYNC"},
+        )
+
         if deep_audit:
             logger.info("Starting scheduled 7-day integrity audit and GitHub reconciliation", extra={"category": "AUDIT"})
         snapshot = build_status_snapshot()
@@ -1117,7 +1118,8 @@ def publish_to_github_once(deep_audit: bool = False) -> bool:
         with state_lock:
             runtime["sync_in_progress"] = False
             runtime["last_sync_duration_seconds"] = round(time.monotonic() - sync_started, 2)
-        sync_lock.release()
+        if not lock_already_acquired:
+            sync_lock.release()
 
 # ----------------------------- market cache ---------------------------------
 def validate_market_snapshot(payload: Any) -> dict[str, Any]:
@@ -1262,7 +1264,7 @@ def _market_source_headers(source_url: str) -> dict[str, str]:
         "Accept": "application/vnd.github.raw+json" if is_api else "application/json",
         "Cache-Control": "no-cache",
         "Accept-Encoding": "identity",
-        "User-Agent": "PySmartHome-PC/5.1.0 market-proxy",
+        "User-Agent": "PySmartHome-PC/5.1.1 market-proxy",
         "Connection": "close",
     }
     if is_api and GITHUB_TOKEN:
@@ -1596,84 +1598,99 @@ def integrity_audit_worker_loop() -> None:
             worker_stop_event.wait(min(remaining, 60.0))
             continue
 
+        # Reserve one maintenance window for local repair + read-only source
+        # audit + full GitHub reconciliation. The five-minute sync worker and
+        # manual sync requests will defer rather than race this operation.
+        if not sync_lock.acquire(timeout=30.0):
+            logger.warning(
+                "Integrity audit deferred because a GitHub sync is still active • retry in 30s",
+                extra={"category": "AUDIT"},
+            )
+            next_deadline_mono = time.monotonic() + 30.0
+            continue
+
         started = time.monotonic()
         last_at = None
         try:
-            repair_report = github_sync_engine().repair_local_store()
-            with state_lock:
-                runtime["last_data_repair"] = repair_report
-            logger.info(
-                "Startup/weekly data repair • scanned=%s repaired=%s quarantined=%s future-files=%s future-rows=%s",
-                repair_report.get("scanned", 0), repair_report.get("repaired", 0), repair_report.get("quarantined", 0),
-                repair_report.get("future_files", 0), repair_report.get("future_rows", 0), extra={"category": "AUDIT"},
-            )
-            repo_result = audit_repository_files(
-                BASE_DIR, GITHUB_USER, GITHUB_REPO, GITHUB_BRANCH,
-                token=GITHUB_TOKEN, session=github_session,
-                timeout=HTTP_TIMEOUT + 8, now_utc=now_utc,
-            )
-            with state_lock:
-                runtime["last_repo_audit"] = repo_result
-            save_repo_audit_state(repo_result)
-            if repo_result.get("ok"):
-                logger.info(
-                    "Weekly project source audit passed • files=%s • local/repository tree matches",
-                    repo_result.get("matching_files", 0), extra={"category": "AUDIT"},
-                )
-            else:
-                logger.warning(
-                    "Weekly project source audit found drift • mismatch=%s • missing local=%s • local-only=%s",
-                    repo_result.get("mismatched_count", 0), repo_result.get("missing_local_count", 0),
-                    repo_result.get("local_only_count", 0), extra={"category": "AUDIT"},
-                )
-        except Exception as exc:
-            repo_result = {
-                "ok": False, "error": f"{type(exc).__name__}: {str(exc)[:240]}",
-                "checked_at": iso_now(), "repository": f"{GITHUB_USER}/{GITHUB_REPO}",
-                "branch": GITHUB_BRANCH, "read_only": True,
-            }
-            with state_lock:
-                runtime["last_repo_audit"] = repo_result
-            save_repo_audit_state(repo_result)
-            logger.warning("Weekly project source audit could not complete • %s", repo_result["error"], extra={"category": "AUDIT"})
-
-        if github_enabled():
-            logger.info("Weekly full-history reconciliation starting • local + GitHub", extra={"category": "AUDIT"})
-            ok = publish_to_github_once(deep_audit=True)
-            status_after = github_sync_status()
-            last_at = status_after.get("last_full_audit_at")
-            if ok and status_after.get("last_data_sync_complete", True) is False:
-                retry_seconds = 300
-                logger.warning(
-                    "Dashboard snapshot is published, but full data recovery is partial • missing=%s • retry=5m",
-                    ", ".join(status_after.get("missing_required_files") or []), extra={"category": "AUDIT"},
-                )
-            elif ok:
-                retry_seconds = FULL_AUDIT_INTERVAL
-                logger.info(
-                    "Full-history reconciliation passed • files=%s • duration=%.2fs • next=7d",
-                    status_after.get("local_files", status_after.get("remote_files", 0)),
-                    time.monotonic() - started, extra={"category": "AUDIT"},
-                )
-            else:
+            try:
+                repair_report = github_sync_engine().repair_local_store()
                 with state_lock:
-                    sync_busy = bool(runtime.get("sync_in_progress"))
-                retry_seconds = 300
-                logger.error("Full-history reconciliation failed • retry in %ss; it will not wait seven days", retry_seconds, extra={"category": "AUDIT"})
-        else:
-            result = github_sync_engine().audit_local_store()
-            last_at = result.get("last_full_audit_at")
-            retry_seconds = FULL_AUDIT_INTERVAL if result.get("ok") else 300
-            if result.get("ok"):
+                    runtime["last_data_repair"] = repair_report
                 logger.info(
-                    "Weekly local data integrity audit passed • checked=%s • duration=%.2fs • next=7d",
-                    result.get("files_checked", 0), result.get("duration_seconds", 0), extra={"category": "AUDIT"},
+                    "Startup/weekly data repair • scanned=%s repaired=%s quarantined=%s future-files=%s future-rows=%s",
+                    repair_report.get("scanned", 0), repair_report.get("repaired", 0), repair_report.get("quarantined", 0),
+                    repair_report.get("future_files", 0), repair_report.get("future_rows", 0), extra={"category": "AUDIT"},
                 )
+                repo_result = audit_repository_files(
+                    BASE_DIR, GITHUB_USER, GITHUB_REPO, GITHUB_BRANCH,
+                    token=GITHUB_TOKEN, session=github_session,
+                    timeout=HTTP_TIMEOUT + 8, now_utc=now_utc,
+                )
+                with state_lock:
+                    runtime["last_repo_audit"] = repo_result
+                save_repo_audit_state(repo_result)
+                if repo_result.get("ok"):
+                    logger.info(
+                        "Weekly project source audit passed • files=%s • local/repository tree matches",
+                        repo_result.get("matching_files", 0), extra={"category": "AUDIT"},
+                    )
+                else:
+                    logger.warning(
+                        "Weekly project source audit found drift • mismatch=%s • missing local=%s • local-only=%s",
+                        repo_result.get("mismatched_count", 0), repo_result.get("missing_local_count", 0),
+                        repo_result.get("local_only_count", 0), extra={"category": "AUDIT"},
+                    )
+            except Exception as exc:
+                repo_result = {
+                    "ok": False, "error": f"{type(exc).__name__}: {str(exc)[:240]}",
+                    "checked_at": iso_now(), "repository": f"{GITHUB_USER}/{GITHUB_REPO}",
+                    "branch": GITHUB_BRANCH, "read_only": True,
+                }
+                with state_lock:
+                    runtime["last_repo_audit"] = repo_result
+                save_repo_audit_state(repo_result)
+                logger.warning("Weekly project source audit could not complete • %s", repo_result["error"], extra={"category": "AUDIT"})
+
+            if github_enabled():
+                logger.info("Weekly full-history reconciliation starting • local + GitHub", extra={"category": "AUDIT"})
+                # The audit already owns sync_lock; hand that ownership into
+                # publication rather than trying to acquire a non-reentrant
+                # lock a second time on the same thread.
+                ok = publish_to_github_once(deep_audit=True, lock_already_acquired=True)
+                status_after = github_sync_status()
+                last_at = status_after.get("last_full_audit_at")
+                if ok and status_after.get("last_data_sync_complete", True) is False:
+                    retry_seconds = 300
+                    logger.warning(
+                        "Dashboard snapshot is published, but full data recovery is partial • missing=%s • retry=5m",
+                        ", ".join(status_after.get("missing_required_files") or []), extra={"category": "AUDIT"},
+                    )
+                elif ok:
+                    retry_seconds = FULL_AUDIT_INTERVAL
+                    logger.info(
+                        "Full-history reconciliation passed • files=%s • duration=%.2fs • next=7d",
+                        status_after.get("local_files", status_after.get("remote_files", 0)),
+                        time.monotonic() - started, extra={"category": "AUDIT"},
+                    )
+                else:
+                    retry_seconds = 300
+                    logger.error("Full-history reconciliation failed • retry in %ss; it will not wait seven days", retry_seconds, extra={"category": "AUDIT"})
             else:
-                logger.warning(
-                    "Local data integrity audit found %s issue(s) • checked=%s • retry=5m",
-                    len(result.get("invalid_files") or {}), result.get("files_checked", 0), extra={"category": "AUDIT"},
-                )
+                result = github_sync_engine().audit_local_store()
+                last_at = result.get("last_full_audit_at")
+                retry_seconds = FULL_AUDIT_INTERVAL if result.get("ok") else 300
+                if result.get("ok"):
+                    logger.info(
+                        "Weekly local data integrity audit passed • checked=%s • duration=%.2fs • next=7d",
+                        result.get("files_checked", 0), result.get("duration_seconds", 0), extra={"category": "AUDIT"},
+                    )
+                else:
+                    logger.warning(
+                        "Local data integrity audit found %s issue(s) • checked=%s • retry=5m",
+                        len(result.get("invalid_files") or {}), result.get("files_checked", 0), extra={"category": "AUDIT"},
+                    )
+        finally:
+            sync_lock.release()
 
         # A failed pass is not allowed to be repeated continuously. It is
         # recorded as an attempted audit and retried on the next safe window.
@@ -1908,7 +1925,7 @@ def api_health():
     return jsonify({
         "ok": True,
         "service": "PySmartHome-PC",
-        "version": "5.1.0",
+        "version": "5.1.1",
         "schema_version": 6,
         "time": iso_now(),
         "server_time_utc": TRUSTED_CLOCK.status().get("server_time_utc"),
@@ -1988,7 +2005,7 @@ def api_diagnostics():
             }
             device_health = {board: dict(item) for board, item in market_device_health.items()}
         return jsonify({
-            "version": "5.1.0",
+            "version": "5.1.1",
             "generated_at": iso_now(),
             "uptime_seconds": max(0, int(time.monotonic() - runtime["started_at_monotonic"])),
             "poll_cycles": runtime["poll_cycles"],

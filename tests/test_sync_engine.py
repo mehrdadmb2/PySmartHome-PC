@@ -776,3 +776,27 @@ def test_repair_reports_same_second_conflicts_without_changing_original_csv(tmp_
     assert report["conflicting_timestamps"] == 1
     assert report["conflicting_rows"] == 2
     assert path.read_bytes() == original
+
+
+def test_full_reconciliation_merges_different_status_json_without_self_name_error(tmp_path):
+    import datetime as dt
+    local_status = jsonlib.dumps({
+        "generated_at": "2026-12-23T12:30:00Z",
+        "nodes": {"local": True},
+        "server": {"last_sync_error": "local"},
+    }).encode("utf-8")
+    remote_status = jsonlib.dumps({
+        "generated_at": "2026-12-23T12:45:00Z",
+        "nodes": {"remote": True},
+        "server": {"last_sync_error": "remote"},
+    }).encode("utf-8")
+    (tmp_path / "status.json").write_bytes(local_status)
+    now = dt.datetime(2026, 12, 23, 13, 0, tzinfo=dt.timezone.utc)
+    engine, fake = make_engine(tmp_path, {"status.json": remote_status}, clock_now=lambda: now)
+
+    result = engine.sync_once(deep_audit=True)
+
+    assert result["ok"] is True
+    published = jsonlib.loads(fake.current_files()["status.json"].decode("utf-8"))
+    assert published["generated_at"] == "2026-12-23T13:00:00Z"
+    assert published["nodes"] == {"remote": True}

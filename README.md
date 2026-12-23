@@ -76,8 +76,10 @@ The project intentionally separates sensor firmware from the dashboard and serve
 - **Static-site compatible:** the public dashboard reads committed files and does not need a GitHub token in browser code.
 - **Extendable:** the JSON sensor endpoint is intentionally simple and the API/data formats are documented.
 
-## Latest runtime update (5.1.0)
+## Latest runtime update (5.1.1)
 
+- **JSON sync crash fixed.** The 5.1.0 merge routine referenced `self` from a static method. Any conflicting local/remote JSON file could therefore fail the entire reconciliation with `NameError: self is not defined`. It is now an instance method and has a full-reconciliation regression test.
+- **Audit and sync are serialized.** Startup/weekly repair, the read-only source-tree audit and the full GitHub commit now share one explicit maintenance-lock window. The audit passes its lock ownership to the publication routine; the five-minute sync worker defers while the maintenance transaction is running. A busy lock causes a short retry, not a seven-day delay.
 - **Live readings and history are separate sources.** Temperature and humidity cards use only the latest validated `/api/dashboard` sample (or the published `status.json` snapshot on Pages). CSV history now feeds the chart, daily min/max and average only; an older CSV row can no longer overwrite the live Room 2 value.
 - **Board identity is enforced.** The PC expects `esp32_hub` from Room 1 and `esp32_s3` from Room 2. A response from the wrong board, a missing identity, an invalid reading, or a firmware sample older than 30 seconds is rejected before it can enter that room's state or CSV.
 - **A storage failure no longer fakes a sensor outage.** A valid live measurement remains visible when disk/CSV archival fails. The card and Operations panel mark it as not archived and expose the storage warning; sensor health and data-storage health remain distinct.
@@ -90,7 +92,7 @@ The project intentionally separates sensor firmware from the dashboard and serve
 - **React Bits-inspired presentation without a framework migration.** The app remains vanilla JavaScript/CSS so the Python desktop wrapper and static GitHub Pages deployment keep working. The refreshed UI adds animated aurora ribbons, pointer spotlight, refined glass surfaces, gradient accents, state-aware chips, smoother transitions, focus states, and reduced-motion handling.
 - **Release archives are data-safe.** The upgrade ZIP excludes sensor `data/`, generated `market/*.json` snapshots, `config.txt`, `.env`, logs, caches, and generated runtime files. Existing local history, market snapshots, and credentials must remain in place during an overlay upgrade. When publishing to GitHub Pages, update source/web files but preserve the existing remote `data/` and generated `market/*.json`; replacing them with this source-only archive would remove public telemetry and price snapshots.
 
-See [the Persian 5.1.0 recovery guide](UPDATE_5.1.0_FA.md) for startup repair, quarantine, and safe data-sync behavior.
+See [the Persian 5.1.1 recovery guide](UPDATE_5.1.1_FA.md) for startup repair, quarantine, and safe data-sync behavior.
 
 ## Capabilities
 
