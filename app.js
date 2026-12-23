@@ -238,7 +238,7 @@
       setText('system-note', 'Telemetry is temporarily unavailable. The dashboard will keep retrying automatically.');
       if (state.mode === 'public') {
         state.dashboard ||= { nodes: {}, server: {} };
-        const freshness = getPublicSnapshotFreshness(state.dashboard);
+        const freshness = safeGetPublicSnapshotFreshness(state.dashboard);
         renderPublicFreshness(state.dashboard, freshness);
         setText('server-overall-state', freshness.state === 'clock-skew' ? 'SNAPSHOT CLOCK ERROR' : 'PUBLIC DATA UNVERIFIED');
         setText('server-overall-detail', `${freshness.message} The latest GitHub Pages refresh failed (${error.message}).`);
@@ -282,7 +282,7 @@
     const d = state.dashboard;
     const nodes = d?.nodes || {};
     const server = d?.server || {};
-    const publicFreshness = state.mode === 'public' ? getPublicSnapshotFreshness(d) : null;
+    const publicFreshness = state.mode === 'public' ? safeGetPublicSnapshotFreshness(d) : null;
     if (publicFreshness) state.publicFreshness = publicFreshness;
 
     const displayNodes = {};
@@ -390,13 +390,29 @@
       ? ` Unavailable or stale sensors: ${staleNodeNames.join(', ')}.`
       : '';
     const sampleNote = sampleAgeSeconds == null ? 'latest sensor sample time is unknown' : `latest sensor sample is ${formatDuration(sampleAgeSeconds)} old`;
-    const message = stateName === 'fresh'
+    let message = stateName === 'fresh'
       ? `Last confirmed GitHub publish was ${formatDuration(ageSeconds)} ago; ${sampleNote}. ${fileNote}`
       : stateName === 'delayed'
         ? `Public telemetry is delayed: last confirmed publish ${formatDuration(ageSeconds)} ago; ${sampleNote}. ${fileNote}${nodeNote}`
         : `Public telemetry is stale or incomplete: last confirmed publish ${formatDuration(ageSeconds)} ago; ${sampleNote}. ${fileNote}${missingNote}${nodeNote} Do not use these values as live readings.`;
     message += ' Age is estimated with this browser device clock; GitHub Pages cannot query the home server clock live.';
     return { state: stateName, label, ageSeconds, sampleAgeSeconds, snapshotTimestamp, latestSample, activeDayFileCount, message };
+  }
+
+
+  // Freshness diagnostics must never prevent telemetry from rendering. If a
+  // future regression occurs in the validator, show an unverified state while
+  // keeping the last successfully fetched node values visible.
+  function safeGetPublicSnapshotFreshness(payload) {
+    try {
+      return getPublicSnapshotFreshness(payload);
+    } catch (error) {
+      return {
+        state: 'unknown', label: 'UNVERIFIED', ageSeconds: null,
+        sampleAgeSeconds: null, activeDayFileCount: null,
+        message: `Snapshot freshness check failed safely: ${error?.message || String(error)}. Sensor values are retained but are not verified as current.`,
+      };
+    }
   }
 
   function renderPublicFreshness(payload, freshness) {

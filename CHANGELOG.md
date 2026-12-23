@@ -1,3 +1,10 @@
+## 5.1.2 - 2026-12-23
+
+- Fixed GitHub Pages refresh failure caused by reassigning a `const` freshness message.
+- Added a fail-safe freshness wrapper so a diagnostic exception cannot prevent valid sensor nodes from rendering.
+- Bumped the app script URL and service-worker cache namespace to invalidate stale browser assets.
+- Added a Node.js regression test for public snapshot freshness and its safe fallback; CI runs the test.
+
 ## 5.1.1 - 2026-12-23
 
 - Run an immediate trusted-time data recovery pass at startup; the recurring seven-day audit is no longer a gate for repair.
