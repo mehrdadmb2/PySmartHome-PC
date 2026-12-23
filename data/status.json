@@ -1,0 +1,113 @@
+{
+  "clock": {
+    "age_seconds": null,
+    "error": "This packaged snapshot is historical; the PC must obtain a fresh HTTPS time quorum after startup.",
+    "last_sync_at": "2026-12-23T11:15:15.251648Z",
+    "max_holdover_seconds": 86400,
+    "required_sources": 2,
+    "round_trip_ms": null,
+    "server_time_utc": "2026-12-23T11:19:36.226Z",
+    "source": "Historical snapshot; reverify on PC startup",
+    "sources": [],
+    "state": "unverified-recovery-snapshot",
+    "sync_count": 1,
+    "trusted": false
+  },
+  "generated_at": "2026-12-23T11:50:05Z",
+  "nodes": {
+    "esp32_1": {
+      "consecutive_failures": 0,
+      "humidity": 30.4,
+      "last_error": null,
+      "last_sample_archived": true,
+      "last_seen": "2026-12-23T15:02:13+03:30",
+      "latency_ms": 202,
+      "name": "Room 1 • Hub",
+      "node_id": "esp32_hub",
+      "online": false,
+      "samples": 27,
+      "temperature": 22.8
+    },
+    "esp32_s3": {
+      "consecutive_failures": 0,
+      "humidity": 22.3,
+      "last_error": null,
+      "last_sample_archived": true,
+      "last_seen": "2026-12-23T15:02:13+03:30",
+      "latency_ms": 212,
+      "name": "Room 2 • Sensor S3",
+      "node_id": "esp32_s3",
+      "online": false,
+      "samples": 27,
+      "temperature": 24.4
+    }
+  },
+  "schema_version": 6,
+  "server": {
+    "active_day": "2026-12-23",
+    "active_day_files": {
+      "esp32_1_2026-12-23.csv": {
+        "rows": 4895,
+        "sha256": "29fd599f8bcdeb6a0b2825dc51a1243b6677da9eff76fc4112074a42b15ee968",
+        "size_bytes": 102821,
+        "valid": true
+      },
+      "esp32_s3_2026-12-23.csv": {
+        "rows": 4873,
+        "sha256": "0d28cc2a38cca76b6e235cce6c1aacf90a5c92891aef4cea5ed90bbfe097293e",
+        "size_bytes": 102359,
+        "valid": true
+      }
+    },
+    "last_data_repair": {
+      "conflicting_files": 79,
+      "conflicting_rows": 7598,
+      "conflicting_timestamps": 3799,
+      "duration_seconds": 65.11,
+      "error": null,
+      "future_files": 0,
+      "future_rows": 0,
+      "ok": true,
+      "quarantined": 0,
+      "repaired": 0,
+      "scanned": 288,
+      "unrecoverable_count": 0
+    },
+    "last_data_sync_complete": true,
+    "last_full_audit_at": null,
+    "last_poll": "2026-12-23T15:02:13+03:30",
+    "last_publish": null,
+    "last_snapshot_published_at": "2026-12-23T11:25:20Z",
+    "last_successful_sync_at": "2026-12-23T11:25:20Z",
+    "last_sync_attempt_at": "2026-12-23T11:19:36Z",
+    "last_sync_duration_seconds": null,
+    "last_sync_error": "Recovery bundle is prepared locally; GitHub publication has not yet been confirmed by the host PC.",
+    "last_sync_result": {
+      "active_day_files_valid": 2,
+      "future_repository_files_preserved": 6,
+      "merged_csv_files": 9,
+      "ok": false,
+      "reason": "recovery_bundle_pending_host_publication"
+    },
+    "missing_required_files": [],
+    "poll_interval_seconds": 10,
+    "publish_attempt_at": "2026-12-23T11:25:20Z",
+    "publish_interval_seconds": 300,
+    "publish_ok": false,
+    "recovery_bundle": {
+      "active_csv_count": 288,
+      "assembled_at": "2026-12-23T11:50:05Z",
+      "csv_merge_policy": "exact duplicate rows deduplicated; conflicting same-time measurements preserved",
+      "future_filename_files_quarantined": 6,
+      "publication_pending": true,
+      "version": "5.2.0"
+    },
+    "snapshot_created_at": "2026-12-23T11:25:20Z",
+    "sync_in_progress": false,
+    "uptime_seconds": 263
+  },
+  "thresholds": {
+    "temperature_alert_c": 35.0
+  },
+  "timezone": "Asia/Tehran"
+}
