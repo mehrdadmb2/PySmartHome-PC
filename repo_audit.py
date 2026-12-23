@@ -89,7 +89,7 @@ def audit_repository_files(
     headers = {
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "PySmartHome-PC/5.0.0-repo-audit",
+        "User-Agent": "PySmartHome-PC/5.1.0-repo-audit",
         "Cache-Control": "no-cache",
     }
     if token:

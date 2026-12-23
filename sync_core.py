@@ -90,6 +90,28 @@ def parse_sensor_csv(raw: bytes) -> list[dict[str, Any]]:
     return rows
 
 
+def summarize_timestamp_conflicts(rows: list[dict[str, Any]]) -> dict[str, int]:
+    """Count same-second readings with different values without changing data.
+
+    A timestamp collision is ambiguous: the code cannot infer which sensor
+    reading is authoritative, so callers must report it and preserve both.
+    """
+    grouped: dict[str, list[tuple[float, float]]] = {}
+    for row in rows:
+        try:
+            stamp = str(row["time"])
+            value = (round(float(row["temperature"]), 2), round(float(row["humidity"]), 2))
+        except (KeyError, TypeError, ValueError):
+            continue
+        grouped.setdefault(stamp, []).append(value)
+
+    conflicts = [values for values in grouped.values() if len(set(values)) > 1]
+    return {
+        "conflicting_timestamps": len(conflicts),
+        "conflicting_rows": sum(len(values) for values in conflicts),
+    }
+
+
 def serialize_sensor_rows(rows: list[dict[str, Any]]) -> bytes:
     unique: dict[tuple[str, str, str], dict[str, Any]] = {}
     for row in rows:
@@ -213,9 +235,19 @@ def merge_json_data(name: str, local_raw: bytes, remote_raw: bytes, now_utc: dt.
     local = validate_json_data(name, local_raw, now_utc=now_utc)
     remote = validate_json_data(name, remote_raw, now_utc=now_utc)
     if name == "status.json":
-        local_stamp = local.get("generated_at", "")
-        remote_stamp = remote.get("generated_at", "")
-        winner = local if str(local_stamp) >= str(remote_stamp) else remote
+        def timestamp_key(payload: dict[str, Any]) -> dt.datetime:
+            value = payload.get("generated_at", "")
+            stamp = dt.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=dt.timezone.utc)
+            return stamp.astimezone(dt.timezone.utc)
+
+        # Compare absolute instants, not ISO strings. A Tehran timestamp such
+        # as 13:15+03:30 is later than 09:44Z even though its string sorts
+        # lexicographically after/before timestamps inconsistently by offset.
+        # On an exact-second tie, prefer the incoming (second) payload so a
+        # post-sync status annotation with the same trusted second is not lost.
+        winner = local if timestamp_key(local) > timestamp_key(remote) else remote
         return (json.dumps(winner, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
 
     # Outage schedules are maps keyed by date. Keep the union; local values win

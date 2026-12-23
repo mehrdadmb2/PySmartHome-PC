@@ -9,7 +9,9 @@ for safe repairs from a validated remote copy.
 from __future__ import annotations
 
 import base64
+import csv
 import datetime as dt
+import io
 import hashlib
 import json
 import logging
@@ -31,6 +33,8 @@ from sync_core import (
     merge_json_data,
     merge_sensor_csv,
     parse_sensor_csv,
+    serialize_sensor_rows,
+    summarize_timestamp_conflicts,
     validate_json_data,
     validate_managed_file,
     validate_sensor_filename_date,
@@ -100,7 +104,7 @@ class GitHubSyncEngine:
             "Accept": "application/vnd.github+json",
             "Authorization": f"Bearer {self.token}",
             "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "PySmartHome-PC/5.0.0",
+            "User-Agent": "PySmartHome-PC/5.1.0",
         }
 
     def _now_utc(self) -> dt.datetime:
@@ -171,7 +175,7 @@ class GitHubSyncEngine:
                     if attempt < 3:
                         time.sleep(delay + random.uniform(0, 0.25))
                         continue
-                if response.status_code in (409, 422) and method.upper() == "PATCH" and "/git/refs/" in endpoint:
+                if response.status_code in (409, 422) and method.upper() == "PATCH" and "git/refs/" in endpoint:
                     raise GitHubRefConflict("GitHub branch changed during sync; retrying against latest head")
                 # A 403 may mean a rate limit, a temporary authentication
                 # lockout after repeated invalid credentials, or real permissions.
@@ -324,8 +328,30 @@ class GitHubSyncEngine:
                         raw, _ = merge_sensor_csv(current, raw)
                     else:
                         raw = self._merge_json_data(name, current, raw)
-                except (OSError, ValueError):
-                    pass
+                except (OSError, ValueError) as current_error:
+                    if name.endswith(".csv"):
+                        try:
+                            # A concurrent poll can append to a damaged CSV
+                            # after the sync snapshot. Quarantine that exact
+                            # newer byte sequence, salvage its valid rows, and
+                            # union them with the verified remote/repaired copy.
+                            if isinstance(current_error, ValueError):
+                                self._quarantine_bytes(name, current, "invalid_before_merge", details={"validation_error": str(current_error)})
+                            rows = self._salvage_sensor_rows(current)
+                            iran_tz = dt.timezone(dt.timedelta(hours=3, minutes=30), "Asia/Tehran")
+                            file_date = dt.date.fromisoformat(name.rsplit("_", 1)[1][:-4])
+                            iran_now = self._now_utc().astimezone(iran_tz)
+                            if file_date == iran_now.date():
+                                cutoff = iran_now + dt.timedelta(seconds=120)
+                                rows = [r for r in rows if dt.datetime.combine(file_date, dt.time.fromisoformat(r["time"]), tzinfo=iran_tz) <= cutoff]
+                            if rows:
+                                salvage_raw = serialize_sensor_rows(rows)
+                                self._validate_managed_file(name, salvage_raw)
+                                raw, _ = merge_sensor_csv(salvage_raw, raw)
+                        except (OSError, ValueError):
+                            # The verified incoming bytes still win; the exact
+                            # pre-merge local version remains in quarantine.
+                            pass
             if destination.is_file():
                 try:
                     if destination.read_bytes() == raw:
@@ -376,6 +402,148 @@ class GitHubSyncEngine:
         except GitHubSyncError:
             return None
 
+    def _stamp_sync_status(
+        self,
+        files: dict[str, bytes],
+        missing_required: list[str],
+        state: dict[str, Any],
+        partial_warning: str | None,
+    ) -> None:
+        """Publish the outcome of this transaction inside the same snapshot.
+
+        The status file is committed together with CSVs, so Pages never sees a
+        permanent `sync_in_progress=true` marker or a prior cycle's success
+        state after a partial repair.
+        """
+        raw = files.get("status.json")
+        if raw is None:
+            if not missing_required:
+                # Standalone/test deployments may synchronize CSVs before the
+                # first dashboard snapshot has been created. They remain valid.
+                return
+            raise GitHubSyncError("Cannot publish sync outcome without a valid status.json snapshot")
+        try:
+            payload = json.loads(raw.decode("utf-8-sig"))
+            if not isinstance(payload, dict):
+                raise ValueError("snapshot root must be an object")
+            server = payload.setdefault("server", {})
+            if not isinstance(server, dict):
+                raise ValueError("snapshot server must be an object")
+            now_utc = self._now_utc()
+            now_text = now_utc.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+            future_limit = now_utc + dt.timedelta(seconds=120)
+
+            def safe_timestamp(value: Any) -> str | None:
+                if not isinstance(value, str) or not value.strip():
+                    return None
+                try:
+                    stamp = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+                    if stamp.tzinfo is None:
+                        stamp = stamp.replace(tzinfo=dt.timezone.utc)
+                    stamp = stamp.astimezone(dt.timezone.utc)
+                    return value if stamp <= future_limit else None
+                except ValueError:
+                    return None
+
+            # Old snapshots can carry future-dated markers left by a machine
+            # clock jump. Clear those fields rather than republishing them as
+            # if they were confirmed by the current trusted clock.
+            for key in (
+                "last_poll", "last_publish", "last_sync_attempt_at",
+                "last_successful_sync_at", "last_snapshot_published_at",
+                "last_full_audit_at", "publish_attempt_at", "snapshot_created_at",
+            ):
+                if server.get(key) is not None:
+                    server[key] = safe_timestamp(server.get(key))
+            for node in (payload.get("nodes") or {}).values():
+                if isinstance(node, dict) and node.get("last_seen") is not None:
+                    if safe_timestamp(node.get("last_seen")) is None:
+                        node["last_seen"] = None
+                        node["online"] = False
+
+            iran_tz = dt.timezone(dt.timedelta(hours=3, minutes=30), "Asia/Tehran")
+            is_complete = not bool(missing_required)
+            previous_success = safe_timestamp(state.get("last_success_at"))
+            payload["generated_at"] = now_text
+            server["active_day"] = now_utc.astimezone(iran_tz).date().isoformat()
+            server["publish_attempt_at"] = now_text
+            server["snapshot_created_at"] = now_text
+            server["last_snapshot_published_at"] = now_text
+            server["last_sync_attempt_at"] = safe_timestamp(state.get("last_attempt_at")) or now_text
+            server["last_successful_sync_at"] = now_text if is_complete else previous_success
+            server["last_data_sync_complete"] = is_complete
+            server["missing_required_files"] = list(missing_required)
+            server["last_sync_error"] = partial_warning
+            server["publish_ok"] = True
+            server["sync_in_progress"] = False
+            inventory = server.setdefault("active_day_files", {})
+            if not isinstance(inventory, dict):
+                inventory = {}
+                server["active_day_files"] = inventory
+            for name in missing_required:
+                inventory[name] = {"size_bytes": 0, "rows": 0, "valid": False, "missing": True}
+            stamped = (json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
+            self._validate_managed_file("status.json", stamped)
+            self._write_local_file("status.json", stamped)
+            files["status.json"] = (self.data_dir / "status.json").read_bytes()
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+            raise GitHubSyncError(f"Could not safely stamp the sync result into status.json: {exc}") from exc
+
+    def _salvage_current_day_remote_csv(
+        self, name: str, raw: bytes, validation_error: Exception
+    ) -> bytes | None:
+        """Recover trustworthy rows from a skewed current-day GitHub CSV.
+
+        The complete remote byte sequence is preserved locally before a
+        sanitized copy can be uploaded. Only the trusted current date is
+        eligible; future filenames are never auto-renamed or retimestamped.
+        """
+        if not is_sensor_csv_name(name):
+            return None
+        try:
+            file_date = dt.date.fromisoformat(name.rsplit("_", 1)[1][:-4])
+            iran_tz = dt.timezone(dt.timedelta(hours=3, minutes=30), "Asia/Tehran")
+            iran_now = self._now_utc().astimezone(iran_tz)
+            if file_date != iran_now.date():
+                return None
+            rows = self._salvage_sensor_rows(raw)
+            cutoff = iran_now + dt.timedelta(seconds=120)
+            safe_rows = [
+                row for row in rows
+                if dt.datetime.combine(file_date, dt.time.fromisoformat(row["time"]), tzinfo=iran_tz) <= cutoff
+            ]
+            if not safe_rows:
+                self._quarantine_bytes(
+                    name, raw, "remote_unrecoverable_current_day",
+                    details={
+                        "validation_error": str(validation_error)[:240],
+                        "parsed_rows": len(rows),
+                        "trusted_now_iran": iran_now.isoformat(),
+                        "action": "no row was safe enough to restore; GitHub original remains untouched",
+                    },
+                )
+                return None
+            repaired = serialize_sensor_rows(safe_rows)
+            self._validate_managed_file(name, repaired)
+            if repaired != raw:
+                self._quarantine_bytes(
+                    name, raw, "remote_current_day_recovery",
+                    details={
+                        "validation_error": str(validation_error)[:240],
+                        "original_bytes": len(raw),
+                        "salvaged_rows": len(safe_rows),
+                        "discarded_or_normalized_rows": max(0, len(rows) - len(safe_rows)),
+                        "trusted_now_iran": iran_now.isoformat(),
+                    },
+                )
+                self.logger.warning(
+                    "Recovered %s from validated GitHub rows; unmodified remote original was preserved in local quarantine",
+                    name, extra={"category": "SYNC"},
+                )
+            return repaired
+        except (ValueError, OSError, TypeError):
+            return None
+
     def _remote_data_for(
         self,
         name: str,
@@ -400,12 +568,56 @@ class GitHubSyncEngine:
 
             try:
                 self._validate_managed_file(name, current)
-                # Any remote deviation from the last verified manifest revision
-                # is unioned with that immutable baseline. Checking only row
-                # counts misses same-length truncation/replacement damage.
-                if expected_git_sha and not remote_matches_manifest:
+            except ValueError as validation_error:
+                # Current-day CSVs may contain valid samples followed by a
+                # future-time tail written while a board/PC clock was skewed.
+                # Preserve the exact remote blob before keeping only verifiable
+                # rows. Historical/future-named files are never retimestamped.
+                salvaged = self._salvage_current_day_remote_csv(name, current, validation_error)
+                if salvaged is not None:
+                    current = salvaged
+                else:
+                    if is_sensor_csv_name(name):
+                        try:
+                            file_date = dt.date.fromisoformat(name.rsplit("_", 1)[1][:-4])
+                            iran_tz = dt.timezone(dt.timedelta(hours=3, minutes=30), "Asia/Tehran")
+                            iran_now = self._now_utc().astimezone(iran_tz)
+                            if file_date > iran_now.date():
+                                self._quarantine_bytes(
+                                    name, current, "remote_future_filename_date",
+                                    details={"file_date": file_date.isoformat(), "trusted_iran_date": iran_now.date().isoformat(), "action": "left original in GitHub; no automatic renaming"},
+                                )
+                        except (ValueError, OSError):
+                            pass
+                    # A corrupt remote JSON/status or irrecoverable CSV must not
+                    # discard an independently validated local copy.
+                    if local_raw is not None:
+                        try:
+                            self._validate_managed_file(name, local_raw)
+                            self.logger.warning("A repository data file failed validation; keeping the verified local copy", extra={"category": "SYNC"})
+                            return local_raw
+                        except ValueError:
+                            pass
                     backup = self._expected_backup(expected)
                     if backup is not None:
+                        try:
+                            self._validate_managed_file(name, backup)
+                            self.logger.debug("Remote %s failed validation; recovered its last verified revision", name)
+                            return backup
+                        except ValueError:
+                            salvaged_backup = self._salvage_current_day_remote_csv(name, backup, validation_error)
+                            if salvaged_backup is not None:
+                                return salvaged_backup
+                    self.logger.error("Repository data validation failed; no verified backup is available", extra={"category": "SYNC"})
+                    return None
+
+            # Union a changed remote copy with its immutable baseline when that
+            # baseline is valid. An invalid baseline must not discard the
+            # independently validated current file.
+            if expected_git_sha and not remote_matches_manifest:
+                backup = self._expected_backup(expected)
+                if backup is not None:
+                    try:
                         self._validate_managed_file(name, backup)
                         if name.endswith(".csv"):
                             current, _ = merge_sensor_csv(current, backup)
@@ -413,28 +625,12 @@ class GitHubSyncEngine:
                             current = self._merge_json_data(name, current, backup)
                         self._baseline_reconciled = getattr(self, "_baseline_reconciled", 0) + 1
                         self.logger.debug("Merged %s with its last verified manifest revision", name)
-                return current
-            except ValueError:
-                # A corrupt remote status/manifest must not discard a valid
-                # local copy merely because no immutable manifest backup exists.
-                # Prefer the validated local snapshot, then the verified blob.
-                if local_raw is not None:
-                    try:
-                        self._validate_managed_file(name, local_raw)
-                        self.logger.warning("A repository data file failed validation; keeping the verified local copy", extra={"category": "SYNC"})
-                        return local_raw
                     except ValueError:
-                        pass
-                backup = self._expected_backup(expected)
-                if backup is not None:
-                    try:
-                        self._validate_managed_file(name, backup)
-                        self.logger.debug("Remote %s failed validation; recovered its last verified revision", name)
-                        return backup
-                    except ValueError:
-                        pass
-                self.logger.error("Repository data validation failed; no verified backup is available", extra={"category": "SYNC"})
-                return None
+                        self.logger.warning(
+                            "The manifest baseline for %s is also invalid; retaining only the separately validated current copy",
+                            name, extra={"category": "SYNC"},
+                        )
+            return current
 
         # A file referenced by the last valid manifest may have been deleted
         # from the current tree. Git still retains its blob while it is reachable
@@ -445,7 +641,10 @@ class GitHubSyncEngine:
                 self._validate_managed_file(name, backup)
                 self.logger.info("Recovered missing remote history file %s from its verified manifest backup", name)
                 return backup
-            except ValueError:
+            except ValueError as validation_error:
+                salvaged = self._salvage_current_day_remote_csv(name, backup, validation_error)
+                if salvaged is not None:
+                    return salvaged
                 return None
         return None
 
@@ -688,6 +887,196 @@ class GitHubSyncEngine:
                 "duration_seconds": round(time.monotonic() - started, 2),
             }
 
+    def _quarantine_bytes(
+        self,
+        name: str,
+        raw: bytes,
+        reason: str,
+        *,
+        details: dict[str, Any] | None = None,
+    ) -> Path:
+        """Preserve suspect bytes before any repair; quarantine is never synced."""
+        digest = hashlib.sha256(raw).hexdigest()
+        safe_name = Path(name).name.replace("..", "_")
+        bucket = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in reason)[:64] or "unknown"
+        directory = self.data_dir / "_quarantine" / bucket
+        directory.mkdir(parents=True, exist_ok=True)
+        destination = directory / f"{safe_name}.{digest[:16]}.original"
+        if not destination.exists():
+            temporary = destination.with_name(destination.name + f".{os.getpid()}.tmp")
+            with temporary.open("wb") as handle:
+                handle.write(raw)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, destination)
+        metadata_path = destination.with_suffix(destination.suffix + ".json")
+        if not metadata_path.exists():
+            metadata = {
+                "source_file": safe_name,
+                "reason": reason,
+                "sha256": digest,
+                "size_bytes": len(raw),
+                "quarantined_at": self._iso_now(),
+                "details": details or {},
+                "recovery": "Original bytes are preserved. Review before manual restore; do not rename a future-dated file automatically.",
+            }
+            temporary_meta = metadata_path.with_name(metadata_path.name + f".{os.getpid()}.tmp")
+            temporary_meta.write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(temporary_meta, metadata_path)
+        return destination
+
+    @staticmethod
+    def _salvage_sensor_rows(raw: bytes) -> list[dict[str, Any]]:
+        """Best-effort row salvage; never substitutes guessed or fabricated values."""
+        try:
+            text = raw.decode("utf-8-sig", errors="strict")
+            reader = csv.reader(io.StringIO(text, newline=""))
+            headers_raw = next(reader, None) or []
+            headers = [str(x or "").replace("\x00", "").strip().lower() for x in headers_raw]
+            indexes = {key: headers.index(key) for key in ("time", "temperature", "humidity") if key in headers}
+            if len(indexes) != 3:
+                return []
+            rows: list[dict[str, Any]] = []
+            for row in reader:
+                try:
+                    clock = str(row[indexes["time"]]).replace("\x00", "").strip()
+                    dt.datetime.strptime(clock, "%H:%M:%S")
+                    temperature = float(str(row[indexes["temperature"]]).replace("\x00", "").strip())
+                    humidity = float(str(row[indexes["humidity"]]).replace("\x00", "").strip())
+                    if not (-40 <= temperature <= 100 and 0 <= humidity <= 100):
+                        continue
+                    if not (float("-inf") < temperature < float("inf") and float("-inf") < humidity < float("inf")):
+                        continue
+                    rows.append({"time": clock, "temperature": round(temperature, 2), "humidity": round(humidity, 2)})
+                except (IndexError, ValueError, TypeError):
+                    continue
+            return rows
+        except (UnicodeDecodeError, csv.Error):
+            return []
+
+    def repair_local_store(self) -> dict[str, Any]:
+        """Immediately repair safely salvageable CSVs and quarantine originals.
+
+        This is deliberately separate from the seven-day scheduler. All original
+        bytes are retained under data/_quarantine before an edit or move. Files
+        with future filename dates are never silently retimestamped.
+        """
+        started = time.monotonic()
+        now_utc = self._now_utc()
+        iran_tz = dt.timezone(dt.timedelta(hours=3, minutes=30), "Asia/Tehran")
+        iran_now = now_utc.astimezone(iran_tz)
+        today = iran_now.date()
+        tolerance = dt.timedelta(seconds=120)
+        report: dict[str, Any] = {
+            "ok": True, "scanned": 0, "repaired": 0, "quarantined": 0,
+            "future_files": 0, "future_rows": 0, "unrecoverable": [],
+            "conflicting_files": 0, "conflicting_timestamps": 0, "conflicting_rows": 0,
+            "quarantine_dir": str(self.data_dir / "_quarantine"),
+        }
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        with self.io_lock:
+            paths = [p for p in self.data_dir.iterdir() if p.is_file() and is_sensor_csv_name(p.name)]
+        for path in sorted(paths):
+            try:
+                with self.io_lock:
+                    if not path.is_file():
+                        continue
+                    original = path.read_bytes()
+                report["scanned"] += 1
+                file_date = dt.date.fromisoformat(path.stem.rsplit("_", 1)[-1])
+                if file_date > today:
+                    self._quarantine_bytes(path.name, original, "future_filename_date", details={"file_date": file_date.isoformat(), "trusted_iran_date": today.isoformat()})
+                    with self.io_lock:
+                        if path.is_file() and hashlib.sha256(path.read_bytes()).digest() == hashlib.sha256(original).digest():
+                            path.unlink()
+                    report["quarantined"] += 1
+                    report["future_files"] += 1
+                    self.logger.warning("Future-dated sensor file quarantined without data loss • %s", path.name, extra={"category": "AUDIT"})
+                    continue
+
+                salvaged = False
+                try:
+                    rows = parse_sensor_csv(original)
+                except ValueError as exc:
+                    self._quarantine_bytes(path.name, original, "malformed_csv", details={"validation_error": str(exc)})
+                    rows = self._salvage_sensor_rows(original)
+                    salvaged = True
+                    report["quarantined"] += 1
+
+                if not rows:
+                    # No value can be reconstructed safely. Move the file only
+                    # after a byte-identical quarantine copy has been persisted.
+                    self._quarantine_bytes(path.name, original, "unrecoverable_csv", details={"action": "original moved out of active data namespace"})
+                    with self.io_lock:
+                        if path.is_file() and path.read_bytes() == original:
+                            path.unlink()
+                    report["unrecoverable"].append(path.name)
+                    report["quarantined"] += 1
+                    continue
+
+                future_rows = []
+                if file_date == today:
+                    future_rows = [r for r in rows if dt.datetime.combine(today, dt.time.fromisoformat(r["time"]), tzinfo=iran_tz) > iran_now + tolerance]
+                    if future_rows:
+                        self._quarantine_bytes(path.name, original, "future_sample_rows", details={"excluded_rows": len(future_rows), "trusted_now_iran": iran_now.isoformat()})
+                        report["future_rows"] += len(future_rows)
+                        report["quarantined"] += 1
+                    rows = [r for r in rows if r not in future_rows]
+
+                if not rows:
+                    with self.io_lock:
+                        if path.is_file() and path.read_bytes() == original:
+                            path.unlink()
+                    report["unrecoverable"].append(path.name)
+                    continue
+
+                # Ambiguous same-second readings are deliberately measured only
+                # after current-day future rows have been excluded. They remain
+                # in the CSV; the dashboard warns instead of guessing a winner.
+                collision = summarize_timestamp_conflicts(rows)
+                if collision["conflicting_timestamps"]:
+                    report["conflicting_files"] += 1
+                    report["conflicting_timestamps"] += collision["conflicting_timestamps"]
+                    report["conflicting_rows"] += collision["conflicting_rows"]
+
+                repaired = serialize_sensor_rows(rows)
+                # A valid historical file is immutable even if canonical CSV
+                # formatting would differ (e.g. 25.0 vs 25.00). Rewrite only
+                # after a genuine row-level salvage or future-tail quarantine.
+                needs_write = salvaged or bool(future_rows)
+                if needs_write:
+                    # Preserve the pre-repair bytes first (above), then ensure
+                    # the file hasn't received new sensor rows since our read.
+                    with self.io_lock:
+                        current = path.read_bytes() if path.is_file() else None
+                        if current != original:
+                            # Concurrent poll appended new data. Re-read/validate
+                            # it instead of overwriting with a stale snapshot.
+                            try:
+                                current_rows = parse_sensor_csv(current or b"")
+                                if file_date == today:
+                                    current_rows = [r for r in current_rows if dt.datetime.combine(today, dt.time.fromisoformat(r["time"]), tzinfo=iran_tz) <= iran_now + tolerance]
+                                repaired = serialize_sensor_rows(current_rows)
+                            except ValueError:
+                                report["unrecoverable"].append(path.name)
+                                continue
+                        temporary = path.with_name(f".{path.name}.{os.getpid()}.repair.tmp")
+                        with temporary.open("wb") as handle:
+                            handle.write(repaired)
+                            handle.flush()
+                            os.fsync(handle.fileno())
+                        os.replace(temporary, path)
+                    self._validate_managed_file(path.name, repaired)
+                    report["repaired"] += 1
+                    self.logger.warning("Sensor CSV repaired from verified rows; original preserved in quarantine • %s", path.name, extra={"category": "AUDIT"})
+            except Exception as exc:
+                report["ok"] = False
+                report["unrecoverable"].append(path.name)
+                self.logger.error("Automatic data recovery skipped %s • %s", path.name, str(exc)[:180], extra={"category": "AUDIT"})
+        report["duration_seconds"] = round(time.monotonic() - started, 2)
+        report["quarantine_dir"] = str(self.data_dir / "_quarantine")
+        return report
+
     def _read_local_scope(self, names: set[str]) -> tuple[dict[str, bytes], dict[str, str], dict[str, Any]]:
         """Read and validate only explicitly named files; never enumerate data/."""
         files: dict[str, bytes] = {}
@@ -709,8 +1098,13 @@ class GitHubSyncEngine:
             cached_hash = cached.get("sha256") if isinstance(cached, dict) else None
             cached_size = cached.get("size_bytes") if isinstance(cached, dict) else None
             digest = hashlib.sha256(raw).hexdigest()
+            is_current_day = False
+            if is_sensor_csv_name(name):
+                iran_tz = dt.timezone(dt.timedelta(hours=3, minutes=30), "Asia/Tehran")
+                is_current_day = self._validate_sensor_filename_date(name) == self._now_utc().astimezone(iran_tz).date()
             trusted = (
-                isinstance(cached_hash, str)
+                not is_current_day
+                and isinstance(cached_hash, str)
                 and digest == cached_hash
                 and (cached_size is None or cached_size == len(raw))
                 and b"\x00" not in raw
@@ -719,8 +1113,44 @@ class GitHubSyncEngine:
                 try:
                     self._validate_managed_file(name, raw)
                 except ValueError as exc:
-                    invalid[name] = str(exc)
                     files.pop(name, None)
+                    recovered_raw: bytes | None = None
+                    # Attempt row-level recovery before isolating the file. The
+                    # full original is quarantined first, and only rows that pass
+                    # numeric/range/time checks are eligible for restoration.
+                    if is_sensor_csv_name(name) and len(raw) <= 5 * 1024 * 1024:
+                        try:
+                            salvage_rows = self._salvage_sensor_rows(raw)
+                            file_date = dt.date.fromisoformat(name.rsplit("_", 1)[1][:-4])
+                            iran_tz = dt.timezone(dt.timedelta(hours=3, minutes=30), "Asia/Tehran")
+                            iran_now = self._now_utc().astimezone(iran_tz)
+                            if file_date == iran_now.date():
+                                cutoff = iran_now + dt.timedelta(seconds=120)
+                                salvage_rows = [
+                                    row for row in salvage_rows
+                                    if dt.datetime.combine(file_date, dt.time.fromisoformat(row["time"]), tzinfo=iran_tz) <= cutoff
+                                ]
+                            if salvage_rows:
+                                self._quarantine_bytes(name, raw, "sync_salvage_original", details={"validation_error": str(exc), "salvaged_rows": len(salvage_rows)})
+                                recovered_raw = serialize_sensor_rows(salvage_rows)
+                                self._validate_managed_file(name, recovered_raw)
+                                if self._write_local_file(name, recovered_raw):
+                                    files[name] = recovered_raw
+                                    invalid.pop(name, None)
+                                    self.logger.warning("Automatically salvaged valid rows from a damaged sensor file; original preserved • %s", name, extra={"category": "AUDIT"})
+                                    continue
+                        except (ValueError, OSError):
+                            recovered_raw = None
+                    invalid[name] = str(exc)
+                    try:
+                        if name.endswith(".csv"):
+                            self._quarantine_bytes(name, raw, "invalid_local_csv", details={"validation_error": str(exc)})
+                            with self.io_lock:
+                                current_path = self.data_dir / name
+                                if current_path.is_file() and current_path.read_bytes() == raw:
+                                    current_path.unlink()
+                    except OSError:
+                        pass
         return files, invalid, cached_manifest
 
     def _get_branch_data_tree_shallow(self) -> tuple[str, str, str | None]:
@@ -836,6 +1266,13 @@ class GitHubSyncEngine:
             scope_names.add("status.json")
             local_files, invalid_local, local_manifest = self._read_local_scope(scope_names)
             for bad_name, reason in invalid_local.items():
+                try:
+                    bad_path = self.data_dir / bad_name
+                    if bad_path.is_file():
+                        bad_raw = bad_path.read_bytes()
+                        self._quarantine_bytes(bad_name, bad_raw, "sync_validation_failure", details={"validation_error": reason})
+                except OSError:
+                    pass
                 self.logger.warning("A local sensor file needs recovery; checking its verified GitHub copy", extra={"category": "SYNC"})
 
             remote_manifest_meta, remote_manifest_raw = self._get_remote_scoped_file(MANIFEST_NAME)
@@ -901,7 +1338,10 @@ class GitHubSyncEngine:
                 chosen = self._merge(name, local_raw, remote_raw)
                 if chosen is None:
                     if name in required_names:
-                        raise GitHubSyncError(f"Required current-day sensor file is missing or invalid locally and no verified GitHub copy exists: {name}")
+                        # Keep the dashboard control-plane publishable even if
+                        # this day's CSV has no trustworthy local/remote copy.
+                        # The original bytes remain in quarantine/Git history.
+                        self.logger.error("No verified copy exists for %s; dashboard status will publish without this history file", name, extra={"category": "SYNC"})
                     continue
                 self._validate_managed_file(name, chosen)
                 merged_files[name] = chosen
@@ -918,8 +1358,21 @@ class GitHubSyncEngine:
             # Re-read only the selected names to capture sensor samples appended during the cloud request.
             final_local, final_invalid, _ = self._read_local_scope(scope_names)
             missing_required = sorted(set(required_names) - set(final_local))
-            if missing_required:
-                raise GitHubSyncError("Current-day sensor file(s) became unavailable before commit: " + ", ".join(missing_required))
+            if missing_required and "status.json" not in final_local:
+                raise GitHubSyncError(
+                    "Required current-day sensor file(s) are missing or invalid and no valid status.json snapshot is available: "
+                    + ", ".join(missing_required)
+                )
+            partial_warning = (
+                "Dashboard snapshot published, but current-day history is incomplete; preserved originals are in data/_quarantine and recovery will retry: "
+                + ", ".join(missing_required)
+            ) if missing_required else None
+            self._stamp_sync_status(final_local, missing_required, state, partial_warning)
+            # Do not keep an invalid/unsupported active-day SHA in the manifest.
+            # The Git blob itself is deliberately not deleted and remains in
+            # repository history; local original bytes are also quarantined.
+            for missing_name in missing_required:
+                preserved_entries.pop(missing_name, None)
 
             # Update only manifest entries for files in today's publication scope. Historical entries are copied verbatim.
             manifest_raw = None
@@ -956,22 +1409,31 @@ class GitHubSyncEngine:
 
             verified_required = []
             for name in required_names:
+                if name not in final_local:
+                    if name not in missing_required:
+                        missing_required.append(name)
+                    continue
                 final_sha = git_blob_sha(final_local[name])
                 old_sha = remote_scope.get(name, {}).get("sha")
                 if old_sha == final_sha or name in self._last_commit_paths:
                     verified_required.append(name)
-            if set(verified_required) != set(required_names):
-                raise GitHubSyncError("GitHub did not confirm every required active-day sensor file")
-
+            missing_required = sorted(set(missing_required))
+            unverified_present = [name for name in required_names if name in final_local and name not in verified_required]
+            if unverified_present:
+                raise GitHubSyncError("GitHub did not confirm these current-day files after commit: " + ", ".join(unverified_present))
             state.update({
-                "last_error": None, "last_error_kind": None, "auth_required": False,
+                "last_error": partial_warning, "last_error_kind": "data_recovery" if partial_warning else None, "auth_required": False,
                 "auth_error_kind": None, "auth_http_status": None, "auth_token_fingerprint": None,
                 "consecutive_failures": 0, **counts,
                 "remote_files": len(preserved_entries),
                 "local_files_scoped": len(final_local),
                 "pending_local": None, "pending_known": True,
                 "last_commit": commit_sha or state.get("last_commit"),
-                "last_success_at": self._iso_now(),
+                "last_success_at": self._iso_now() if not missing_required else state.get("last_success_at"),
+                "last_snapshot_published_at": self._iso_now(),
+                "last_complete_sync_at": self._iso_now() if not missing_required else state.get("last_complete_sync_at"),
+                "last_data_sync_complete": not bool(missing_required),
+                "missing_required_files": missing_required,
                 "last_published_paths": list(self._last_commit_paths),
                 "last_sync_scope": "active_day",
             })
@@ -979,9 +1441,25 @@ class GitHubSyncEngine:
             return {
                 "ok": True, "committed": bool(commit_sha), "commit_sha": commit_sha or state.get("last_commit"),
                 "published_paths": list(self._last_commit_paths), "verified_required_files": verified_required,
+                "missing_required_files": missing_required, "partial": bool(missing_required),
+                "snapshot_published": True, "error": partial_warning,
                 "scope": "active_day", "historical_files_inspected": 0,
                 **counts, "state": state, "last_full_audit_at": state.get("last_full_audit_at"),
             }
+        except GitHubRefConflict as exc:
+            attempts = int(getattr(self, "_active_ref_conflicts", 0))
+            if attempts + 1 < self.max_ref_attempts:
+                self._active_ref_conflicts = attempts + 1
+                self.logger.warning("GitHub main advanced during active-day publish; refreshing head and retrying (%s/%s)", attempts + 2, self.max_ref_attempts, extra={"category": "SYNC"})
+                try:
+                    return self._sync_active_day_once(required_names)
+                finally:
+                    self._active_ref_conflicts = attempts
+            state["last_error"] = str(exc)
+            state["last_error_kind"] = "branch_conflict"
+            state["consecutive_failures"] = int(state.get("consecutive_failures", 0)) + 1
+            self._save_state(state)
+            return {"ok": False, "error": "GitHub main kept changing during publication; automatic retry limit reached", "error_kind": "branch_conflict", "state": state, **counts}
         except (GitHubAuthenticationError, GitHubPermissionError) as exc:
             state.update({
                 "last_error": str(exc),
@@ -1144,6 +1622,17 @@ class GitHubSyncEngine:
                     # Do not silently include invalid data in the manifest.
                     for bad_name, reason in final_invalid.items():
                         self.logger.warning("An invalid local history entry was skipped during weekly reconciliation", extra={"category": "AUDIT"})
+                missing_required_local = sorted(name for name in required_names if name not in final_local)
+                if missing_required_local and "status.json" not in final_local:
+                    raise GitHubSyncError(
+                        "Required current-day sensor file(s) are missing or invalid and no valid status.json snapshot exists: "
+                        + ", ".join(missing_required_local)
+                    )
+                local_partial_warning = (
+                    "Dashboard snapshot published, but current-day data is incomplete; recovery will retry: "
+                    + ", ".join(missing_required_local)
+                ) if missing_required_local else None
+                self._stamp_sync_status(final_local, missing_required_local, state, local_partial_warning)
                 new_manifest = self._build_manifest(final_local, cached_manifest=self._load_local_manifest())
                 old_entries = expected_files if isinstance(expected_files, dict) else {}
                 if old_entries and old_entries == new_manifest.get("files", {}):
@@ -1159,13 +1648,6 @@ class GitHubSyncEngine:
                     item = remote_tree.get(name)
                     if not item or item.get("sha") != git_blob_sha(raw):
                         counts["uploaded"] += 1
-
-                missing_required_local = [name for name in required_names if name not in final_local]
-                if missing_required_local:
-                    raise GitHubSyncError(
-                        "Required current-day sensor file(s) are missing or invalid locally: "
-                        + ", ".join(missing_required_local)
-                    )
 
                 changed_now = [
                     name for name, raw in final_local.items()
@@ -1203,9 +1685,16 @@ class GitHubSyncEngine:
                 "pending_local": 0,
                 "pending_known": True,
                 "last_commit": head_sha,
-                "last_full_audit_at": (self._iso_now() if deep_audit else state.get("last_full_audit_at")),
+                "last_full_audit_at": (self._iso_now() if deep_audit and not missing_required_local else state.get("last_full_audit_at")),
                 "last_full_audit_files": (len(final_local) if deep_audit else state.get("last_full_audit_files", 0)),
-                "last_full_audit_error": None if deep_audit else state.get("last_full_audit_error"),
+                "last_full_audit_error": (
+                    ("Current-day files still need recovery: " + ", ".join(missing_required_local))
+                    if deep_audit and missing_required_local else None if deep_audit else state.get("last_full_audit_error")
+                ),
+                "last_data_sync_complete": not bool(missing_required_local),
+                "missing_required_files": list(missing_required_local),
+                "last_snapshot_published_at": self._iso_now(),
+                "last_complete_sync_at": self._iso_now() if not missing_required_local else state.get("last_complete_sync_at"),
             })
             # The manifest and all data files are now in the same commit, so the
             # queue is durable even if the process exits immediately afterwards.
@@ -1217,24 +1706,40 @@ class GitHubSyncEngine:
                 if desired_sha and (remote_sha_before == desired_sha or name in self._last_commit_paths):
                     verified_required.append(name)
             missing_required_remote = sorted(set(required_names) - set(verified_required))
-            if missing_required_remote:
+            unverified_present = [name for name in required_names if name in final_local and name not in verified_required]
+            if unverified_present:
                 raise GitHubSyncError(
                     "Current-day sensor file(s) were not confirmed in the GitHub commit: "
+                    + ", ".join(unverified_present)
+                )
+            if missing_required_remote and "status.json" not in final_local:
+                raise GitHubSyncError(
+                    "Current-day sensor file(s) are missing and no valid dashboard snapshot was committed: "
                     + ", ".join(missing_required_remote)
                 )
 
-            # Only advance the successful-sync clock after the required active-day
-            # files have been verified as present in this commit or already at the
-            # exact desired Git blob SHA. A failed verification must not look fresh.
-            state["last_success_at"] = self._iso_now()
+            partial_warning = (
+                "Dashboard snapshot published, but current-day data is incomplete; recovery will retry: "
+                + ", ".join(missing_required_remote)
+            ) if missing_required_remote else None
+            if not missing_required_remote:
+                state["last_success_at"] = self._iso_now()
             state["last_published_paths"] = list(self._last_commit_paths)
+            state["last_error"] = partial_warning
+            state["last_error_kind"] = "data_recovery" if partial_warning else None
+            state["last_data_sync_complete"] = not bool(missing_required_remote)
+            state["missing_required_files"] = missing_required_remote
             self._save_state(state)
             return {
                 "ok": True,
+                "partial": bool(missing_required_remote),
+                "snapshot_published": True,
+                "error": partial_warning,
                 "committed": committed,
                 "commit_sha": head_sha if committed else state.get("last_commit"),
                 "published_paths": list(self._last_commit_paths),
                 "verified_required_files": verified_required,
+                "missing_required_files": missing_required_remote,
                 **counts,
                 "state": state,
                 "last_full_audit_at": state.get("last_full_audit_at"),

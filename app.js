@@ -160,6 +160,15 @@
       const payload = await safeJson(await fetchWithTimeout(`/api/data?board=${encodeURIComponent(board)}&range=${encodeURIComponent(range)}&date=${encodeURIComponent(date)}`, {}, 4000));
       return payload.data || [];
     }
+    const server = state.dashboard?.server || {};
+    const inventory = server.active_day_files;
+    if (date === server.active_day && inventory && typeof inventory === 'object') {
+      const activeFile = inventory[`${board}_${date}.csv`];
+      // Do not render a CSV that the trusted PC has explicitly marked invalid
+      // or absent. Old Git blobs may remain in repository history for safety,
+      // but they are not dashboard truth while their validation flag is false.
+      if (!activeFile || activeFile.valid === false || !(Number(activeFile.rows) > 0)) return [];
+    }
     const dates = datesForRange(range, date);
     const chunks = await Promise.all(dates.map(async d => {
       try {
@@ -346,11 +355,12 @@
     const activeDay = payload?.server?.active_day;
     const activeDayFiles = payload?.server?.active_day_files;
     const hasFileInventory = Boolean(activeDay && activeDayFiles && typeof activeDayFiles === 'object' && !Array.isArray(activeDayFiles));
-    const activeDayFileCount = hasFileInventory ? Object.keys(activeDayFiles).filter(name => Number(activeDayFiles[name]?.rows) > 0).length : null;
+    const activeDayFileCount = hasFileInventory ? Object.keys(activeDayFiles).filter(name => activeDayFiles[name]?.valid !== false && Number(activeDayFiles[name]?.rows) > 0).length : null;
     const missingCurrentFiles = hasFileInventory ? nodeEntries.filter(([board, node]) => {
       const sampleAt = Date.parse(node?.last_seen || '');
       const recentlyOnline = Number.isFinite(sampleAt) && (now - sampleAt) >= -120000 && (now - sampleAt) <= 15 * 60 * 1000;
-      return recentlyOnline && !(Number(activeDayFiles[`${board}_${activeDay}.csv`]?.rows) > 0);
+      const file = activeDayFiles[`${board}_${activeDay}.csv`];
+      return recentlyOnline && !(file && file.valid !== false && Number(file.rows) > 0);
     }).map(([board]) => board) : [];
     const rawSampleAge = Number.isFinite(latestSample) ? (now - latestSample) / 1000 : Infinity;
     if (Number.isFinite(rawSampleAge) && rawSampleAge < -60) {
@@ -1039,7 +1049,7 @@
       const lastSuccessAge = lastSuccessAt && referenceMs != null ? Math.max(0, (referenceMs - Date.parse(lastSuccessAt)) / 1000) : Infinity;
       const syncFresh = Number.isFinite(lastSuccessAge) && lastSuccessAge <= (Number(diag.publish_interval_seconds) || 300) * 2;
       const lastSync = lastSuccessAt ? `${formatRelative(lastSuccessAt)}${syncFresh ? '' : ' · stale'}` : 'No confirmed success yet';
-      const lastAudit = diag.last_full_audit_at ? formatRelative(diag.last_full_audit_at) : 'First full audit is scheduled 7 days after startup';
+      const lastAudit = diag.last_full_audit_at ? formatRelative(diag.last_full_audit_at) : 'Immediate startup recovery is pending';
       const fileCount = Number(diag.data_file_count) || 0;
       const dataBytes = Number(diag.data_bytes) || 0;
 
@@ -1193,6 +1203,16 @@
       !syncEnabled ? 'GitHub publishing is not configured; local sensor collection remains active.' : syncError ? syncError : `Last verified publication ${lastSync ? formatRelative(lastSync) : 'not confirmed'}.`,
       `Attempt: ${diag.last_sync_attempt_at ? formatRelative(diag.last_sync_attempt_at) : '—'} · uploaded ${result.uploaded || 0} · downloaded ${result.downloaded || 0} · merged ${result.merged || 0} · ${result.commit_sha ? `commit ${String(result.commit_sha).slice(0,12)}` : 'no commit id'} · ${diag.last_sync_duration_seconds == null ? '—' : `${Number(diag.last_sync_duration_seconds).toFixed(1)}s`}`));
 
+    const repair = diag.last_data_repair || {};
+    const repairState = repair.ok === false || Number(repair.conflicting_timestamps || 0) > 0 ? 'warning' : repair.repaired || repair.quarantined ? 'healthy' : repair.scanned ? 'healthy' : 'unknown';
+    const conflictNote = Number(repair.conflicting_timestamps || 0)
+      ? ` · ${formatNumber(repair.conflicting_timestamps)} same-second conflicts in ${formatNumber(repair.conflicting_files || 0)} files (${formatNumber(repair.conflicting_rows || 0)} rows preserved)`
+      : '';
+    const repairDetail = repair.error || `Scanned ${formatNumber(repair.scanned || 0)} files · repaired ${formatNumber(repair.repaired || 0)} · quarantined ${formatNumber(repair.quarantined || 0)} · future-dated ${formatNumber(repair.future_files || 0)}${conflictNote}.`;
+    items.push(healthCard('Automatic data recovery · local quarantine', repairState,
+      repairDetail,
+      'Original bytes are retained under data/_quarantine. Conflicting readings at the same second are reported, never guessed or auto-deleted.'));
+
     const checks = Array.isArray(diag.market_source_checks) ? diag.market_source_checks : [];
     const liveArz = state.arzPulseLiveHealth;
     items.push(healthCard('ArzPulse live source repository', liveArz?.state || 'unknown',
@@ -1226,7 +1246,7 @@
     const auditAt = diag.last_full_audit_at || sync.last_full_audit_at;
     const auditState = auditError ? 'error' : auditAt ? 'healthy' : 'unknown';
     items.push(healthCard('Weekly history integrity audit', auditState,
-      auditError || (auditAt ? `Last full local ↔ GitHub reconciliation completed ${formatRelative(auditAt)}.` : 'The first full-history audit is scheduled seven days after server startup.'),
+      auditError || (auditAt ? `Last full local ↔ GitHub reconciliation completed ${formatRelative(auditAt)}.` : 'A full recovery pass runs immediately at startup; the recurring schedule is every seven days.'),
       `Next scheduled check: ${diag.next_full_audit_at ? formatRelative(diag.next_full_audit_at) : 'not scheduled'} · interval: 7 days`));
 
     const disk = diag.disk || {};
@@ -1286,6 +1306,14 @@
     items.push(healthCard('PC → PySmartHome GitHub publication', syncState,
       syncError ? `Last reported sync detail: ${syncError}` : `Latest published server snapshot: ${server.snapshot_created_at || state.dashboard?.generated_at || 'unknown'}.`,
       `Last attempt: ${server.last_sync_attempt_at ? formatRelative(server.last_sync_attempt_at) : '—'} · confirmed: ${syncTime ? formatRelative(syncTime) : '—'} · uploaded ${syncResult.uploaded || 0} / downloaded ${syncResult.downloaded || 0} / merged ${syncResult.merged || 0}`));
+    const repair = server.last_data_repair || {};
+    const repairState = repair.ok === false || Number(repair.conflicting_timestamps || 0) > 0 ? 'warning' : repair.scanned ? 'healthy' : 'unknown';
+    const conflictNote = Number(repair.conflicting_timestamps || 0)
+      ? ` Same-second conflicts: ${formatNumber(repair.conflicting_timestamps)} timestamps in ${formatNumber(repair.conflicting_files || 0)} files; ${formatNumber(repair.conflicting_rows || 0)} rows preserved without guessing.`
+      : '';
+    items.push(healthCard('Automatic data recovery', repairState,
+      (repair.error || `Last recovery: ${formatNumber(repair.scanned || 0)} checked · ${formatNumber(repair.repaired || 0)} repaired · ${formatNumber(repair.quarantined || 0)} preserved in quarantine.`) + conflictNote,
+      server.last_data_sync_complete === false ? `Current-day history still incomplete: ${(server.missing_required_files || []).join(', ') || 'waiting for a new verified sample'}.` : 'Original suspect files are preserved; dashboard will only graph validated active-day CSVs.'));
 
     const liveArz = state.arzPulseLiveHealth;
     items.push(healthCard('ArzPulse live source repository', liveArz?.state || 'unknown',

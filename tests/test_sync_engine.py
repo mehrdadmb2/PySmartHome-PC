@@ -29,8 +29,9 @@ class RejectingGitHub:
 
 
 class FakeGitHub:
-    def __init__(self, files=None):
+    def __init__(self, files=None, ref_conflicts_remaining=0):
         self.files = dict(files or {})
+        self.ref_conflicts_remaining = int(ref_conflicts_remaining)
         self.blobs = {}
         self.trees = {}
         self.commits = {}
@@ -118,6 +119,9 @@ class FakeGitHub:
             self.commits[commit_sha] = {"tree": {"sha": json["tree"]}}
             return FakeResponse(201, {"sha": commit_sha})
         if method == "PATCH" and endpoint == "git/refs/heads/main":
+            if self.ref_conflicts_remaining > 0:
+                self.ref_conflicts_remaining -= 1
+                return FakeResponse(422, {"message": "Update is not a fast forward"})
             self.head = json["sha"]
             return FakeResponse(200, {"ref": "refs/heads/main"})
         raise AssertionError(f"Unhandled {method} {endpoint}")
@@ -135,8 +139,8 @@ class FakeGitHub:
         }
 
 
-def make_engine(tmp_path, remote_files):
-    fake = FakeGitHub({f"data/{name}": raw for name, raw in remote_files.items()})
+def make_engine(tmp_path, remote_files, *, clock_now=None, ref_conflicts_remaining=0):
+    fake = FakeGitHub({f"data/{name}": raw for name, raw in remote_files.items()}, ref_conflicts_remaining=ref_conflicts_remaining)
     engine = GitHubSyncEngine(
         data_dir=tmp_path,
         owner="test",
@@ -145,6 +149,7 @@ def make_engine(tmp_path, remote_files):
         token="test-token",
         session=fake,
         timeout=3,
+        clock_now=clock_now,
     )
     return engine, fake
 
@@ -573,3 +578,201 @@ def test_cached_current_day_csv_is_checked_for_future_sample_time(tmp_path):
     files, invalid = engine._read_local_files(force_validate=False)
     assert current_name not in files
     assert "ahead of trusted server time" in invalid[current_name]
+
+
+
+def test_repair_quarantines_future_named_files_without_losing_original_bytes(tmp_path):
+    import datetime as dt
+    trusted_now = dt.datetime(2026, 12, 23, 8, 0, tzinfo=dt.timezone.utc)  # 11:30 Tehran
+    future_name = "esp32_1_2026-12-24.csv"
+    original = b"time,temperature,humidity\n10:00:00,22.0,40.0\n"
+    path = tmp_path / future_name
+    path.write_bytes(original)
+    engine, _ = make_engine(tmp_path, {}, clock_now=lambda: trusted_now)
+
+    report = engine.repair_local_store()
+
+    assert report["ok"] is True
+    assert report["future_files"] == 1
+    assert not path.exists()
+    backups = list((tmp_path / "_quarantine" / "future_filename_date").glob("*.original"))
+    assert len(backups) == 1
+    assert backups[0].read_bytes() == original
+
+
+def test_repair_filters_future_rows_and_preserves_full_original_csv(tmp_path):
+    import datetime as dt
+    trusted_now = dt.datetime(2026, 12, 23, 8, 0, tzinfo=dt.timezone.utc)  # 11:30 Tehran
+    name = "esp32_s3_2026-12-23.csv"
+    original = (
+        b"time,temperature,humidity\n"
+        b"11:00:00,25.0,22.0\n"
+        b"12:00:00,25.1,22.1\n"
+    )
+    path = tmp_path / name
+    path.write_bytes(original)
+    engine, _ = make_engine(tmp_path, {}, clock_now=lambda: trusted_now)
+
+    report = engine.repair_local_store()
+
+    assert report["ok"] is True
+    assert report["future_rows"] == 1
+    assert parse_sensor_csv(path.read_bytes()) == [{"time": "11:00:00", "temperature": 25.0, "humidity": 22.0}]
+    backups = list((tmp_path / "_quarantine" / "future_sample_rows").glob("*.original"))
+    assert backups and backups[0].read_bytes() == original
+
+
+def test_current_day_csv_is_revalidated_even_when_manifest_hash_matches(tmp_path):
+    import datetime as dt
+    from sync_core import build_manifest
+    trusted_now = dt.datetime(2026, 12, 23, 8, 0, tzinfo=dt.timezone.utc)  # 11:30 Tehran
+    name = "esp32_1_2026-12-23.csv"
+    future = b"time,temperature,humidity\n23:59:00,23.0,40.0\n"
+    (tmp_path / name).write_bytes(future)
+    (tmp_path / "sync_manifest.json").write_text(jsonlib.dumps(build_manifest({name: future})), encoding="utf-8")
+    engine = GitHubSyncEngine(tmp_path, "test", "repo", "main", "test-token", clock_now=lambda: trusted_now)
+
+    files, invalid, _ = engine._read_local_scope({name})
+
+    assert name not in files
+    assert name in invalid
+    assert not (tmp_path / name).exists()
+    preserved = list((tmp_path / "_quarantine" / "invalid_local_csv").glob("*.original"))
+    assert preserved and preserved[0].read_bytes() == future
+
+
+def test_active_sync_publishes_status_when_current_day_csv_has_no_verified_copy(tmp_path):
+    import datetime as dt
+    now = dt.datetime(2026, 12, 23, 8, 0, tzinfo=dt.timezone.utc)
+    name = "esp32_1_2026-12-23.csv"
+    invalid_active = b"time,temperature,humidity\n23:59:00,23.0,40.0\n"
+    iran_now = now.astimezone(dt.timezone(dt.timedelta(hours=3, minutes=30), "Asia/Tehran"))
+    future_marker = (now + dt.timedelta(days=2)).isoformat()
+    local_status = jsonlib.dumps({
+        "generated_at": iran_now.isoformat(),
+        "nodes": {"esp32_1": {"online": True, "last_seen": future_marker}},
+        "server": {"active_day": "2026-12-23", "last_full_audit_at": future_marker, "last_successful_sync_at": future_marker, "sync_in_progress": True},
+    }).encode()
+    (tmp_path / name).write_bytes(invalid_active)
+    (tmp_path / "status.json").write_bytes(local_status)
+    engine, fake = make_engine(tmp_path, {name: invalid_active}, clock_now=lambda: now)
+
+    result = engine.sync_once(required_files=[name])
+
+    assert result["ok"] is True
+    assert result["partial"] is True
+    assert result["snapshot_published"] is True
+    assert result["missing_required_files"] == [name]
+    assert "status.json" in fake.current_files()
+    public_status = jsonlib.loads(fake.current_files()["status.json"])
+    assert public_status["server"]["last_data_sync_complete"] is False
+    assert public_status["server"]["sync_in_progress"] is False
+    assert public_status["server"]["last_successful_sync_at"] is None
+    assert public_status["server"]["last_full_audit_at"] is None
+    assert public_status["nodes"]["esp32_1"]["last_seen"] is None
+    assert public_status["nodes"]["esp32_1"]["online"] is False
+    assert public_status["server"]["active_day_files"][name]["valid"] is False
+    assert "Required current-day" in public_status["server"]["last_sync_error"] or name in public_status["server"]["last_sync_error"]
+    assert not (tmp_path / name).exists()
+    assert list((tmp_path / "_quarantine" / "invalid_local_csv").glob("*.original"))
+
+
+def test_remote_current_day_csv_salvages_safe_rows_and_keeps_original(tmp_path):
+    import datetime as dt
+
+    now = dt.datetime(2026, 12, 23, 8, 0, tzinfo=dt.timezone.utc)  # 11:30 Tehran
+    name = "esp32_s3_2026-12-23.csv"
+    original = (
+        b"time,temperature,humidity\n"
+        b"11:00:00,25.0,22.0\n"
+        b"12:00:00,25.1,22.1\n"
+    )
+    engine, fake = make_engine(tmp_path, {name: original}, clock_now=lambda: now)
+
+    recovered = engine._remote_data_for(name, None, {"sha": git_blob_sha(original)}, None)
+
+    assert recovered is not None
+    assert parse_sensor_csv(recovered) == [{"time": "11:00:00", "temperature": 25.0, "humidity": 22.0}]
+    backups = list((tmp_path / "_quarantine" / "remote_current_day_recovery").glob("*.original"))
+    assert backups and backups[0].read_bytes() == original
+    assert name in fake.current_files()  # GitHub source remains unchanged until a verified commit succeeds.
+
+
+def test_active_sync_retries_non_fast_forward_ref_conflict(tmp_path):
+    name = "esp32_1_2026-12-18.csv"
+    raw = b"time,temperature,humidity\n12:00:00,23.0,40.0\n"
+    (tmp_path / name).write_bytes(raw)
+    engine, fake = make_engine(tmp_path, {}, ref_conflicts_remaining=1)
+
+    result = engine.sync_once(required_files=[name])
+
+    assert result["ok"] is True
+    assert result["verified_required_files"] == [name]
+    assert fake.ref_conflicts_remaining == 0
+    assert name in fake.current_files()
+
+
+
+def test_full_audit_publishes_status_when_active_day_history_is_unavailable(tmp_path):
+    import datetime as dt
+    now = dt.datetime(2026, 12, 23, 8, 0, tzinfo=dt.timezone.utc)
+    name = "esp32_s3_2026-12-23.csv"
+    bad = b"time,temperature,humidity\n23:59:00,26.0,20.0\n"
+    status = jsonlib.dumps({"generated_at": now.isoformat(), "nodes": {}, "server": {"active_day": "2026-12-23"}}).encode()
+    (tmp_path / "status.json").write_bytes(status)
+    engine, fake = make_engine(tmp_path, {name: bad}, clock_now=lambda: now)
+
+    result = engine.sync_once(deep_audit=True, required_files=[name])
+
+    assert result["ok"] is True
+    assert result["partial"] is True
+    assert result["snapshot_published"] is True
+    assert result["missing_required_files"] == [name]
+    assert "status.json" in fake.current_files()
+    assert result["state"]["last_full_audit_error"]
+
+
+
+def test_local_repair_merge_preserves_rows_appended_to_a_damaged_csv(tmp_path):
+    import datetime as dt
+    name = "esp32_1_2026-12-18.csv"
+    damaged_with_late_append = (
+        b"time,temperature,humidity\n"
+        b"bad-row,xx,yy\n"
+        b"12:00:00,23.0,40.0\n"
+        b"12:00:10,23.1,40.1\n"
+    )
+    verified = b"time,temperature,humidity\n11:59:50,22.9,39.9\n"
+    path = tmp_path / name
+    path.write_bytes(damaged_with_late_append)
+    now = dt.datetime(2026, 12, 23, 8, 0, tzinfo=dt.timezone.utc)
+    engine = GitHubSyncEngine(tmp_path, "test", "repo", "main", "token", clock_now=lambda: now)
+
+    engine._write_local_file(name, verified)
+
+    times = [r["time"] for r in parse_sensor_csv(path.read_bytes())]
+    assert times == ["11:59:50", "12:00:00", "12:00:10"]
+    preserved = list((tmp_path / "_quarantine" / "invalid_before_merge").glob("*.original"))
+    assert preserved and preserved[0].read_bytes() == damaged_with_late_append
+
+
+def test_repair_reports_same_second_conflicts_without_changing_original_csv(tmp_path):
+    import datetime as dt
+    trusted_now = dt.datetime(2026, 12, 23, 8, 0, tzinfo=dt.timezone.utc)
+    name = "esp32_s3_2026-12-22.csv"
+    original = (
+        b"time,temperature,humidity\n"
+        b"10:00:00,25.0,40.0\n"
+        b"10:00:00,27.0,31.0\n"
+        b"10:00:10,25.1,40.1\n"
+    )
+    path = tmp_path / name
+    path.write_bytes(original)
+    engine, _ = make_engine(tmp_path, {}, clock_now=lambda: trusted_now)
+
+    report = engine.repair_local_store()
+
+    assert report["conflicting_files"] == 1
+    assert report["conflicting_timestamps"] == 1
+    assert report["conflicting_rows"] == 2
+    assert path.read_bytes() == original

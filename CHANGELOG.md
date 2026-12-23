@@ -1,3 +1,17 @@
+## 5.1.0 - 2026-12-23
+
+- Run an immediate trusted-time data recovery pass at startup; the recurring seven-day audit is no longer a gate for repair.
+- Preserve every suspect original CSV byte-for-byte in `data/_quarantine/` before repair or isolation; keep quarantine out of GitHub data sync.
+- Quarantine future-dated daily files and future-time rows instead of retimestamping or silently publishing them.
+- Salvage valid CSV rows from malformed files, atomically rewrite the active file, and retain the original with a SHA-256 metadata record.
+- Publish `status.json` even when one active-day CSV has no trustworthy copy; report partial history rather than blocking the public dashboard.
+- Retry active-day GitHub ref updates after HTTP 409/422 non-fast-forward conflicts.
+- Revalidate the current-day CSV even when its manifest SHA/size cache matches.
+- Make GitHub Pages refuse to chart active-day CSVs explicitly marked invalid or missing by the trusted server snapshot.
+- Retry failed full-history reconciliation after five minutes instead of waiting seven days.
+- Expose automatic recovery state and incomplete-history warnings in health diagnostics.
+- Report conflicting same-second sensor readings during the immediate history scan; preserve ambiguous rows unchanged instead of deleting or averaging them.
+
 ## 5.0.0 - 2026-12-23
 
 ### Sensor correctness and failure isolation

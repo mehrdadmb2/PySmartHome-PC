@@ -63,6 +63,13 @@ def test_status_merge_keeps_newest_generated_at():
     assert merged["nodes"] == {"local": True}
 
 
+def test_status_merge_compares_absolute_instants_across_timezones():
+    local = json.dumps({"generated_at": "2026-12-23T13:15:15+03:30", "nodes": {"local": True}}).encode()
+    remote = json.dumps({"generated_at": "2026-12-23T09:46:00Z", "nodes": {"remote": True}}).encode()
+    merged = json.loads(merge_json_data("status.json", local, remote))
+    assert merged["nodes"] == {"remote": True}
+
+
 def test_manifest_contains_sha256_git_blob_sha_and_row_count():
     raw = b"time,temperature,humidity\n12:00:00,23,41\n"
     manifest = build_manifest({"esp32_1_2026-12-18.csv": raw})
@@ -142,3 +149,20 @@ def test_managed_sensor_file_rejects_future_dates_using_injected_trusted_time():
         validate_managed_file("esp32_s3_2026-12-24.csv", valid_csv, now_utc=now)
     with pytest.raises(ValueError, match="ahead of trusted server time"):
         validate_managed_file("esp32_s3_2026-12-23.csv", valid_csv, now_utc=now)
+
+
+def test_timestamp_conflict_summary_reports_but_preserves_ambiguous_values():
+    rows = [
+        {"time": "12:00:00", "temperature": 23.5, "humidity": 40.0},
+        {"time": "12:00:00", "temperature": 24.5, "humidity": 41.0},
+        {"time": "12:00:10", "temperature": 23.6, "humidity": 40.2},
+        {"time": "12:00:10", "temperature": 23.6, "humidity": 40.2},
+    ]
+    assert sync_core.summarize_timestamp_conflicts(rows) == {
+        "conflicting_timestamps": 1,
+        "conflicting_rows": 2,
+    }
+    # Reporting the collision is read-only; serialization still retains both
+    # distinct samples and never picks a guessed winner.
+    raw = sync_core.serialize_sensor_rows(rows)
+    assert len(sync_core.parse_sensor_csv(raw)) == 3
