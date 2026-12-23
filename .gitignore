@@ -1,0 +1,29 @@
+# Local secrets and configuration
+config.txt
+.env
+.env.*
+!.env.example
+
+# Python runtime/build artifacts
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+build/
+dist/
+*.spec
+
+# Local logs and temporary files
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
+
+# Recovery copies are private, local safety backups and must never be published
+data/_quarantine/
+
+# Host-only reconciliation state and cache (never commit these)
+data/.sync-state.json
+data/repo_audit_state.json
+data/market_snapshot_cache.json
