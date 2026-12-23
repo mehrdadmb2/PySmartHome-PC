@@ -945,3 +945,90 @@ def test_full_reconciliation_merges_different_status_json_without_self_name_erro
     published = jsonlib.loads(fake.current_files()["status.json"].decode("utf-8"))
     assert published["generated_at"] == "2026-12-23T13:00:00Z"
     assert published["nodes"] == {"remote": True}
+
+
+def test_history_audit_ignores_only_volatile_active_day_and_json_differences(tmp_path):
+    engine = GitHubSyncEngine(tmp_path, "test", "repo", "main", "token")
+    required = ["esp32_1_2026-12-23.csv", "esp32_s3_2026-12-23.csv"]
+
+    assert engine._history_audit_verified(
+        required + ["status.json", "outage_schedule.json"],
+        required,
+        {},
+        [],
+    )
+    assert not engine._history_audit_verified(
+        required + ["esp32_1_2026-12-22.csv"],
+        required,
+        {},
+        [],
+    )
+    assert not engine._history_audit_verified(required, required, {"bad.csv": "invalid"}, [])
+    assert not engine._history_audit_verified(required, required, {}, ["esp32_s3_2026-12-23.csv"])
+
+    engine._pending_remote_quarantine["esp32_1_2026-12-20.csv"] = {"remote_sha": "sha"}
+    assert not engine._history_audit_verified(required, required, {}, [])
+
+
+def test_full_audit_marker_survives_branch_conflict_when_historical_data_matches(tmp_path):
+    import datetime as dt
+
+    now = dt.datetime(2026, 12, 23, 13, 0, tzinfo=dt.timezone.utc)
+    active_date = "2026-12-23"
+    historical_name = "esp32_1_2026-12-22.csv"
+    active_names = [
+        f"esp32_1_{active_date}.csv",
+        f"esp32_s3_{active_date}.csv",
+    ]
+    historical = b"time,temperature,humidity\n12:00:00,22.0,40.0\n"
+    old_active = b"time,temperature,humidity\n12:00:00,23.0,41.0\n"
+    new_active = b"time,temperature,humidity\n12:00:00,23.0,41.0\n12:00:10,23.1,41.1\n"
+    old_status = jsonlib.dumps({
+        "generated_at": "2026-12-23T12:59:00Z",
+        "nodes": {},
+        "server": {},
+    }).encode()
+    local_status = jsonlib.dumps({
+        "generated_at": "2026-12-23T13:00:00Z",
+        "nodes": {},
+        "server": {},
+    }).encode()
+    remote = {
+        historical_name: historical,
+        active_names[0]: old_active,
+        active_names[1]: old_active,
+        "status.json": old_status,
+    }
+    engine, fake = make_engine(
+        tmp_path, remote, clock_now=lambda: now, ref_conflicts_remaining=3
+    )
+    (tmp_path / historical_name).write_bytes(historical)
+    (tmp_path / active_names[0]).write_bytes(new_active)
+    (tmp_path / active_names[1]).write_bytes(new_active)
+    (tmp_path / "status.json").write_bytes(local_status)
+
+    result = engine.sync_once(deep_audit=True, required_files=active_names)
+
+    assert result["ok"] is False  # publication was rejected by the simulated branch race
+    state = engine.status()
+    assert state["last_full_audit_at"] is not None
+    assert state["state_recovery_required"] is False
+    assert state.get("last_full_audit_error") is None
+
+
+def test_write_local_file_preserves_byte_identical_csv_without_numeric_reserialization(tmp_path):
+    import datetime as dt
+
+    now = dt.datetime(2026, 12, 24, 0, 0, tzinfo=dt.timezone.utc)
+    name = "esp32_1_2026-12-23.csv"
+    original = b"time,temperature,humidity\n12:00:00,22.0,40.0\n"
+    path = tmp_path / name
+    path.write_bytes(original)
+    engine = GitHubSyncEngine(
+        tmp_path, "test", "repo", "main", "token", clock_now=lambda: now
+    )
+
+    wrote = engine._write_local_file(name, original)
+
+    assert wrote is False
+    assert path.read_bytes() == original

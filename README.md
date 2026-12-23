@@ -1,5 +1,7 @@
 # 🏠 PySmartHome-PC
 
+> Current release: **5.2.1** — full-history audits run only when due (every 7 days), and a verified history pass is not repeated just because a concurrent GitHub ref update conflicted.
+
 
 <p align="center">
   <strong>Local-first ESP32 telemetry · resilient OLED firmware · live Iran-market prices</strong><br>

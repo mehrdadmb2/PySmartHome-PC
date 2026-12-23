@@ -663,7 +663,7 @@ def read_samples(board: str, date_value: str) -> list[dict[str, Any]]:
 # without sharing mutable requests.Session state with each other or GitHub sync.
 sensor_sessions = {board: requests.Session() for board in BOARDS}
 for _sensor_session in sensor_sessions.values():
-    _sensor_session.headers.update({"User-Agent": "PySmartHome-PC/5.2.0"})
+    _sensor_session.headers.update({"User-Agent": "PySmartHome-PC/5.2.1"})
 github_session = requests.Session()
 
 
@@ -1264,7 +1264,7 @@ def _market_source_headers(source_url: str) -> dict[str, str]:
         "Accept": "application/vnd.github.raw+json" if is_api else "application/json",
         "Cache-Control": "no-cache",
         "Accept-Encoding": "identity",
-        "User-Agent": "PySmartHome-PC/5.2.0 market-proxy",
+        "User-Agent": "PySmartHome-PC/5.2.1 market-proxy",
         "Connection": "close",
     }
     if is_api and GITHUB_TOKEN:
@@ -1513,6 +1513,47 @@ def _utc_epoch(value: Any) -> float | None:
         return None
 
 
+def full_audit_schedule(sync_status: dict[str, Any], now_utc: dt.datetime) -> tuple[bool, float, str]:
+    """Return whether the expensive full-history audit is due and its wait time.
+
+    A normal process restart must not invalidate a recent successful audit.
+    A one-time baseline is required only when no trustworthy audit marker
+    exists, the marker is older than seven days, or recovery is explicitly
+    pending. Authentication failures are parked until credentials are fixed.
+    """
+    if now_utc.tzinfo is None:
+        now_utc = now_utc.replace(tzinfo=dt.timezone.utc)
+    now_epoch = now_utc.astimezone(dt.timezone.utc).timestamp()
+
+    if sync_status.get("auth_required"):
+        return False, 6 * 60 * 60, "GitHub authentication is blocked; waiting for credential repair"
+
+    marker = _utc_epoch(sync_status.get("last_full_audit_at"))
+    if marker is not None and marker > now_epoch + 300:
+        return True, 0.0, "last full-audit marker is in the future"
+
+    recovery_reasons = []
+    if sync_status.get("state_recovery_required"):
+        recovery_reasons.append("saved sync state requires recovery")
+    if sync_status.get("last_error_kind") == "recovery_required":
+        recovery_reasons.append("recovery baseline is pending")
+    if sync_status.get("last_data_sync_complete") is False:
+        recovery_reasons.append("current-day data sync is incomplete")
+    if sync_status.get("last_full_audit_error"):
+        recovery_reasons.append("previous full audit did not complete")
+
+    if recovery_reasons:
+        return True, 0.0, "; ".join(recovery_reasons)
+    if marker is None:
+        return True, 0.0, "no successful full-audit marker exists"
+
+    age = max(0.0, now_epoch - marker)
+    remaining = FULL_AUDIT_INTERVAL - age
+    if remaining <= 0:
+        return True, 0.0, "the seven-day audit interval has elapsed"
+    return False, remaining, "a successful full audit is still within its seven-day validity window"
+
+
 def sync_worker_loop() -> None:
     """Run GitHub reconciliation on a five-minute start-to-start cadence."""
     # Allow the sensor collector to create today's CSV before the first cloud transaction.
@@ -1579,19 +1620,28 @@ def integrity_audit_worker_loop() -> None:
 
         if next_deadline_mono is None:
             sync_status = github_sync_status()
-            last_audit_epoch = _utc_epoch(sync_status.get("last_full_audit_at"))
-            now_epoch = now_utc.timestamp()
-            if last_audit_epoch and last_audit_epoch > now_epoch + 300:
-                logger.warning("Future-dated audit marker detected; forcing immediate repair and full reconciliation", extra={"category": "AUDIT"})
-            else:
-                logger.info("Startup integrity recovery is due now; the seven-day timer starts only after this pass", extra={"category": "AUDIT"})
-            # Always run one immediate recovery on process start. The seven-day
-            # interval is for subsequent scheduled passes, not a reason to wait
-            # while the active-day files or public snapshot are broken.
-            next_deadline_mono = time.monotonic()
+            audit_due, wait_seconds, due_reason = full_audit_schedule(sync_status, now_utc)
             with state_lock:
                 runtime["last_full_audit_at"] = sync_status.get("last_full_audit_at")
-                runtime["next_full_audit_at"] = now_utc.astimezone(IRAN_TZ).isoformat(timespec="seconds")
+                runtime["next_full_audit_at"] = (
+                    now_utc.astimezone(IRAN_TZ).isoformat(timespec="seconds")
+                    if audit_due
+                    else (now_utc + dt.timedelta(seconds=wait_seconds)).astimezone(IRAN_TZ).isoformat(timespec="seconds")
+                )
+            if audit_due:
+                logger.info(
+                    "Full-history audit is due • reason=%s • running one verification pass",
+                    due_reason, extra={"category": "AUDIT"},
+                )
+                next_deadline_mono = time.monotonic()
+            else:
+                logger.info(
+                    "Full-history audit not due • last=%s • next in %.1fh • historical files will not be enumerated",
+                    sync_status.get("last_full_audit_at") or "unknown",
+                    wait_seconds / 3600.0,
+                    extra={"category": "AUDIT"},
+                )
+                next_deadline_mono = time.monotonic() + wait_seconds
 
         remaining = next_deadline_mono - time.monotonic()
         if remaining > 0:
@@ -1659,22 +1709,33 @@ def integrity_audit_worker_loop() -> None:
                 ok = publish_to_github_once(deep_audit=True, lock_already_acquired=True)
                 status_after = github_sync_status()
                 last_at = status_after.get("last_full_audit_at")
-                if ok and status_after.get("last_data_sync_complete", True) is False:
-                    retry_seconds = 300
-                    logger.warning(
-                        "Dashboard snapshot is published, but full data recovery is partial • missing=%s • retry=5m",
-                        ", ".join(status_after.get("missing_required_files") or []), extra={"category": "AUDIT"},
-                    )
-                elif ok:
-                    retry_seconds = FULL_AUDIT_INTERVAL
-                    logger.info(
-                        "Full-history reconciliation passed • files=%s • duration=%.2fs • next=7d",
-                        status_after.get("local_files", status_after.get("remote_files", 0)),
-                        time.monotonic() - started, extra={"category": "AUDIT"},
-                    )
+                after_utc = trusted_utc_now() or now_utc
+                audit_due_after, wait_after, due_reason_after = full_audit_schedule(status_after, after_utc)
+                if not audit_due_after:
+                    retry_seconds = max(60.0, wait_after)
+                    if ok and status_after.get("last_data_sync_complete", True) is False:
+                        retry_seconds = 300
+                        logger.warning(
+                            "Dashboard snapshot is published, but current-day data recovery is partial • missing=%s • retry=5m",
+                            ", ".join(status_after.get("missing_required_files") or []), extra={"category": "AUDIT"},
+                        )
+                    elif ok:
+                        logger.info(
+                            "Full-history audit passed • files=%s • duration=%.2fs • next=7d",
+                            status_after.get("last_full_audit_files", status_after.get("local_files", 0)),
+                            time.monotonic() - started, extra={"category": "AUDIT"},
+                        )
+                    else:
+                        logger.warning(
+                            "Historical content audit is verified • publication conflict is left to the 5-minute sync worker • next full audit in %.1fh",
+                            retry_seconds / 3600.0, extra={"category": "AUDIT"},
+                        )
                 else:
                     retry_seconds = 300
-                    logger.error("Full-history reconciliation failed • retry in %ss; it will not wait seven days", retry_seconds, extra={"category": "AUDIT"})
+                    logger.error(
+                        "Full-history audit remains incomplete • reason=%s • retry in %ss",
+                        due_reason_after, retry_seconds, extra={"category": "AUDIT"},
+                    )
             else:
                 result = github_sync_engine().audit_local_store()
                 last_at = result.get("last_full_audit_at")
@@ -1925,7 +1986,7 @@ def api_health():
     return jsonify({
         "ok": True,
         "service": "PySmartHome-PC",
-        "version": "5.2.0",
+        "version": "5.2.1",
         "schema_version": 6,
         "time": iso_now(),
         "server_time_utc": TRUSTED_CLOCK.status().get("server_time_utc"),
@@ -2005,7 +2066,7 @@ def api_diagnostics():
             }
             device_health = {board: dict(item) for board, item in market_device_health.items()}
         return jsonify({
-            "version": "5.2.0",
+            "version": "5.2.1",
             "generated_at": iso_now(),
             "uptime_seconds": max(0, int(time.monotonic() - runtime["started_at_monotonic"])),
             "poll_cycles": runtime["poll_cycles"],

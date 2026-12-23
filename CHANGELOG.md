@@ -1,3 +1,13 @@
+## 5.2.1 - 2026-12-24
+
+- Fixed the integrity scheduler that forced an expensive full-history scan on every process start, even when a successful audit marker was still within seven days.
+- A missing/invalid audit marker, explicit recovery flag, incomplete active-day data, or an expired seven-day interval still triggers a full audit immediately.
+- A successful historical content verification is now persisted before the Git ref update when only volatile active-day CSVs or public JSON snapshots differ. A concurrent GitHub Actions/ref conflict therefore does not cause the same 290-file historical scan to repeat every five minutes.
+- The regular five-minute worker remains limited to active-day CSVs and `status.json`; it does not enumerate historical files.
+- Remote inventory logging now separates active managed files from quarantined originals, so quarantine entries are not mistaken for data drift.
+- Byte-identical CSVs now return before merge/serialization, preventing formatting-only rewrites such as `22.0` becoming `22.00` and causing false historical diffs.
+- Added regression tests for seven-day scheduling, recovery overrides, verified-history marker persistence across a simulated branch conflict, and byte-identical CSV preservation.
+
 ## 5.2.0 - 2026-12-23
 
 - Full reconciliation preserves exact invalid/future-dated GitHub sensor CSV bytes in `data/_quarantine/` before repairing or isolating the active path.

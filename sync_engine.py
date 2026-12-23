@@ -110,7 +110,7 @@ class GitHubSyncEngine:
             "Accept": "application/vnd.github+json",
             "Authorization": f"Bearer {self.token}",
             "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "PySmartHome-PC/5.2.0",
+            "User-Agent": "PySmartHome-PC/5.2.1",
         }
 
     def _now_utc(self) -> dt.datetime:
@@ -330,6 +330,14 @@ class GitHubSyncEngine:
             if destination.is_file():
                 try:
                     current = destination.read_bytes()
+                    # Exact byte equality is already the strongest possible
+                    # proof that the local file matches the selected payload.
+                    # Return before merge_sensor_csv: CSV serialization normalizes
+                    # numeric formatting (for example 22.0 -> 22.00), which must
+                    # never rewrite an otherwise identical historical file.
+                    if current == raw and b"\x00" not in current:
+                        self._validate_managed_file(name, current)
+                        return False
                     self._validate_managed_file(name, current)
                     if name.endswith(".csv"):
                         raw, _ = merge_sensor_csv(current, raw)
@@ -790,6 +798,31 @@ class GitHubSyncEngine:
                 return None
         return None
 
+    def _history_audit_verified(
+        self,
+        changed_files: list[str],
+        required_files: list[str],
+        invalid_files: dict[str, str],
+        missing_required_files: list[str],
+    ) -> bool:
+        """Whether every historical sensor file was checked and matched.
+
+        Current-day CSVs and the two public JSON snapshots are volatile by
+        design. They are published by the five-minute worker and must not keep
+        forcing a complete historical scan when only those paths changed.
+        """
+        volatile = set(required_files) | JSON_DATA_NAMES
+        historical_changes = [
+            name for name in changed_files
+            if name not in volatile and is_sensor_csv_name(name)
+        ]
+        return (
+            not historical_changes
+            and not invalid_files
+            and not missing_required_files
+            and not self._pending_remote_quarantine
+        )
+
     def _merge(self, name: str, local_raw: bytes | None, remote_raw: bytes | None) -> bytes | None:
         """Merge two copies using this engine's trusted-clock-aware JSON rules.
 
@@ -962,6 +995,7 @@ class GitHubSyncEngine:
             "merged": 0,
             "recovered": 0,
             "remote_files": 0,
+            "remote_quarantine_files": 0,
             "local_files": 0,
             "pending_local": None,
             "pending_known": False,
@@ -1813,9 +1847,12 @@ class GitHubSyncEngine:
                 self._pending_remote_quarantine = {}
                 local_files, invalid_local = self._read_local_files(force_validate=deep_audit)
                 head_sha, base_tree_sha, remote_tree = self._get_branch_tree()
+                remote_active_count = sum(1 for name in remote_tree if self._managed_name(name))
+                remote_quarantine_count = sum(1 for name in remote_tree if name.startswith("_quarantine/"))
                 self.logger.info(
-                    "GitHub repository inventory loaded • branch=%s • managed remote files=%s",
-                    self.branch, len(remote_tree), extra={"category": "SYNC"},
+                    "GitHub repository inventory loaded • branch=%s • active data files=%s • quarantined originals=%s",
+                    self.branch, remote_active_count, remote_quarantine_count,
+                    extra={"category": "SYNC"},
                 )
                 remote_manifest = self._load_remote_manifest(remote_tree)
                 expected_files = remote_manifest.get("files", {}) if isinstance(remote_manifest.get("files"), dict) else {}
@@ -1907,11 +1944,44 @@ class GitHubSyncEngine:
                     name for name, raw in final_local.items()
                     if not remote_tree.get(name) or remote_tree[name].get("sha") != git_blob_sha(raw)
                 ]
+                historical_changes = [
+                    name for name in changed_now
+                    if name not in set(required_names) | JSON_DATA_NAMES and is_sensor_csv_name(name)
+                ]
+                active_day_changes = [name for name in changed_now if name in set(required_names)]
+                metadata_changes = [name for name in changed_now if name in JSON_DATA_NAMES]
+                history_verified = bool(
+                    deep_audit
+                    and self._history_audit_verified(
+                        changed_now, required_names, final_invalid, missing_required_local
+                    )
+                )
+                audit_verified_at = self._iso_now() if history_verified else None
                 self.logger.info(
-                    "Reconciliation plan ready • local=%s • remote=%s • changed=%s • active-day required=%s",
-                    len(final_local), len(remote_tree), len(changed_now), len(required_names),
+                    "Reconciliation plan ready • local active=%s • remote active=%s • remote quarantine=%s • changed=%s • history-diff=%s • active-day=%s • JSON=%s",
+                    len(final_local), remote_active_count, remote_quarantine_count, len(changed_now),
+                    len(historical_changes), len(active_day_changes), len(metadata_changes),
                     extra={"category": "SYNC"},
                 )
+                if history_verified:
+                    # The immutable Git tree inspected in this pass has a fully
+                    # verified historical data set. Persist this fact before the
+                    # branch update: a concurrent GitHub Actions commit may
+                    # reject publication, but must not force another 290-file
+                    # audit when only the live day or JSON snapshots changed.
+                    state.update({
+                        "last_full_audit_at": audit_verified_at,
+                        "last_full_audit_files": len(final_local),
+                        "last_full_audit_error": None,
+                        "last_full_audit_invalid_files": [],
+                        "state_recovery_required": False,
+                        "recovered_future_markers": [],
+                    })
+                    self._save_state(state)
+                    self.logger.info(
+                        "Historical content verified • no historical CSV differences • audit marker saved",
+                        extra={"category": "AUDIT"},
+                    )
                 self._write_manifest_local(final_manifest_raw)
                 try:
                     new_commit_sha = self._commit_changes(head_sha, base_tree_sha, remote_tree, final_local, final_manifest_raw)
@@ -1935,17 +2005,23 @@ class GitHubSyncEngine:
                 "auth_token_fingerprint": None,
                 "consecutive_failures": 0,
                 **counts,
-                "remote_files": len(remote_tree),
+                "remote_files": remote_active_count,
+                "remote_quarantine_files": remote_quarantine_count,
                 "local_files": len(final_local),
                 "pending_local": 0,
                 "pending_known": True,
                 "last_commit": head_sha,
-                "last_full_audit_at": (self._iso_now() if deep_audit and not missing_required_local else state.get("last_full_audit_at")),
-                "last_full_audit_files": (len(final_local) if deep_audit else state.get("last_full_audit_files", 0)),
+                "last_full_audit_at": (
+                    (audit_verified_at or self._iso_now())
+                    if deep_audit and not missing_required_local else state.get("last_full_audit_at")
+                ),
+                "last_full_audit_files": (len(final_local) if deep_audit and not missing_required_local else state.get("last_full_audit_files", 0)),
                 "last_full_audit_error": (
                     ("Current-day files still need recovery: " + ", ".join(missing_required_local))
-                    if deep_audit and missing_required_local else None if deep_audit else state.get("last_full_audit_error")
+                    if deep_audit and missing_required_local else None if deep_audit and not missing_required_local else state.get("last_full_audit_error")
                 ),
+                "state_recovery_required": False if deep_audit and not missing_required_local else state.get("state_recovery_required", False),
+                "recovered_future_markers": [] if deep_audit and not missing_required_local else state.get("recovered_future_markers", []),
                 "last_data_sync_complete": not bool(missing_required_local),
                 "missing_required_files": list(missing_required_local),
                 "last_snapshot_published_at": self._iso_now(),
@@ -2030,6 +2106,8 @@ class GitHubSyncEngine:
         except Exception as exc:
             state["last_error"] = str(exc)
             state["last_error_kind"] = "network_or_sync"
+            if deep_audit and not state.get("last_full_audit_at"):
+                state["last_full_audit_error"] = str(exc)[:500]
             state["auth_required"] = False
             state["auth_error_kind"] = None
             state["auth_http_status"] = None

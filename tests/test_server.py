@@ -53,7 +53,7 @@ def test_health_has_version_and_timezone(client):
     data = response.get_json()
     assert data["ok"] is True
     assert data["timezone"] == "Asia/Tehran"
-    assert data["version"] == "5.2.0"
+    assert data["version"] == "5.2.1"
 
 
 def test_sensor_payload_accepts_supported_firmware_keys():
@@ -466,7 +466,7 @@ def test_market_endpoint_records_individual_board_stale_price_delivery(client, m
     }
     monkeypatch.setattr(server, "market_snapshot", payload)
     monkeypatch.setattr(server, "market_snapshot_fetched_at", server.time.monotonic())
-    response = client.get("/api/market", headers={"User-Agent": "PySmartHome-PC/5.2.0 ESP32-market-client"}, environ_base={"REMOTE_ADDR": board_ip})
+    response = client.get("/api/market", headers={"User-Agent": "PySmartHome-PC/5.2.1 ESP32-market-client"}, environ_base={"REMOTE_ADDR": board_ip})
     assert response.status_code == 200
     assert response.get_json()["usd_toman"] == 291_993
     assert server.market_device_health[board]["last_state"] == "stale"
@@ -565,7 +565,7 @@ def test_esp32_market_fetch_is_recorded_in_server_log(client, monkeypatch):
     }
     monkeypatch.setattr(server, "market_snapshot", payload)
     monkeypatch.setattr(server, "market_snapshot_fetched_at", server.time.monotonic())
-    response = client.get("/api/market", headers={"User-Agent": "PySmartHome-PC/5.2.0 ESP32-market-client"})
+    response = client.get("/api/market", headers={"User-Agent": "PySmartHome-PC/5.2.1 ESP32-market-client"})
     assert response.status_code == 200
     logs = client.get("/api/logs?after=0&limit=1000").get_json()["logs"]
     assert any(row["category"] == "MARKET" and "received fresh prices" in row["message"] for row in logs)
@@ -596,7 +596,7 @@ def test_market_endpoint_logs_sensor_fetch_success(client, monkeypatch):
     monkeypatch.setattr(server, "market_snapshot", payload)
     monkeypatch.setattr(server, "market_snapshot_fetched_at", server.time.monotonic())
     before = server.log_buffer.snapshot()["latest_id"]
-    response = client.get("/api/market", headers={"User-Agent": "PySmartHome-PC/5.2.0 ESP32-market-client"})
+    response = client.get("/api/market", headers={"User-Agent": "PySmartHome-PC/5.2.1 ESP32-market-client"})
     assert response.status_code == 200
     assert server.runtime["market_sensor_requests"] >= 1
     assert server.runtime["market_sensor_successes"] >= 1
@@ -608,7 +608,7 @@ def test_market_endpoint_logs_sensor_fetch_when_cache_is_unavailable(client, mon
     monkeypatch.setattr(server, "market_snapshot", None)
     monkeypatch.setattr(server, "market_snapshot_error", "source unavailable")
     before = server.log_buffer.snapshot()["latest_id"]
-    response = client.get("/api/market", headers={"User-Agent": "PySmartHome-PC/5.2.0 ESP32-market-client"})
+    response = client.get("/api/market", headers={"User-Agent": "PySmartHome-PC/5.2.1 ESP32-market-client"})
     assert response.status_code == 503
     assert server.runtime["market_sensor_failures"] >= 1
     entries = server.log_buffer.snapshot(after_id=before)["logs"]
@@ -668,3 +668,55 @@ def test_market_refresh_rejects_stale_primary_and_uses_fresh_fallback(monkeypatc
     assert calls == ["https://primary.invalid/market.json", "https://fallback.invalid/latest.json"]
     assert server.market_snapshot["usd_toman"] == 290000
     assert server.market_snapshot["usd_stale"] is False
+
+
+def test_full_audit_schedule_skips_repeated_startup_scans_with_recent_marker():
+    now = dt.datetime(2026, 12, 24, 0, 0, tzinfo=dt.timezone.utc)
+    recent = (now - dt.timedelta(days=2)).isoformat().replace("+00:00", "Z")
+    due, wait, reason = server.full_audit_schedule(
+        {"last_full_audit_at": recent, "last_data_sync_complete": True},
+        now,
+    )
+    assert due is False
+    assert 4 * 86400 - 5 <= wait <= 4 * 86400 + 5
+    assert "seven-day" in reason
+
+
+def test_full_audit_schedule_runs_once_when_baseline_is_missing_or_recovery_is_pending():
+    now = dt.datetime(2026, 12, 24, 0, 0, tzinfo=dt.timezone.utc)
+    due, wait, _ = server.full_audit_schedule({"last_full_audit_at": None}, now)
+    assert due is True and wait == 0
+
+    recent = (now - dt.timedelta(days=1)).isoformat().replace("+00:00", "Z")
+    due, wait, reason = server.full_audit_schedule(
+        {
+            "last_full_audit_at": recent,
+            "state_recovery_required": True,
+            "last_data_sync_complete": True,
+        },
+        now,
+    )
+    assert due is True and wait == 0
+    assert "recovery" in reason
+
+
+def test_full_audit_schedule_runs_when_seven_days_have_elapsed():
+    now = dt.datetime(2026, 12, 24, 0, 0, tzinfo=dt.timezone.utc)
+    old = (now - dt.timedelta(days=7, seconds=1)).isoformat().replace("+00:00", "Z")
+    due, wait, reason = server.full_audit_schedule(
+        {"last_full_audit_at": old, "last_data_sync_complete": True},
+        now,
+    )
+    assert due is True and wait == 0
+    assert "elapsed" in reason
+
+
+def test_full_audit_schedule_parks_when_github_credentials_are_rejected():
+    now = dt.datetime(2026, 12, 24, 0, 0, tzinfo=dt.timezone.utc)
+    due, wait, reason = server.full_audit_schedule(
+        {"auth_required": True, "last_full_audit_at": None},
+        now,
+    )
+    assert due is False
+    assert wait == 6 * 60 * 60
+    assert "authentication" in reason
