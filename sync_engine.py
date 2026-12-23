@@ -9,6 +9,7 @@ for safe repairs from a validated remote copy.
 from __future__ import annotations
 
 import base64
+import datetime as dt
 import hashlib
 import json
 import logging
@@ -17,7 +18,7 @@ import random
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import quote
 
 import requests
@@ -32,6 +33,7 @@ from sync_core import (
     parse_sensor_csv,
     validate_json_data,
     validate_managed_file,
+    validate_sensor_filename_date,
 )
 
 MANIFEST_NAME = "sync_manifest.json"
@@ -72,6 +74,7 @@ class GitHubSyncEngine:
         logger: logging.Logger | None = None,
         io_lock: threading.RLock | threading.Lock | None = None,
         max_ref_attempts: int = 3,
+        clock_now: Callable[[], dt.datetime | None] | None = None,
     ) -> None:
         self.data_dir = Path(data_dir)
         self.owner = owner
@@ -83,6 +86,7 @@ class GitHubSyncEngine:
         self.logger = logger or logging.getLogger("pysmarthome.sync")
         self.io_lock = io_lock or threading.RLock()
         self.max_ref_attempts = max(1, min(5, int(max_ref_attempts)))
+        self.clock_now = clock_now
         self._last_commit_paths: list[str] = []
         self.api_base = f"https://api.github.com/repos/{owner}/{repo}"
         self.state_path = self.data_dir / STATE_NAME
@@ -96,8 +100,36 @@ class GitHubSyncEngine:
             "Accept": "application/vnd.github+json",
             "Authorization": f"Bearer {self.token}",
             "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "PySmartHome-PC/4.9.0",
+            "User-Agent": "PySmartHome-PC/5.0.0",
         }
+
+    def _now_utc(self) -> dt.datetime:
+        """Use the injected trusted clock in the PC service; CI can use UTC OS time."""
+        value = self.clock_now() if self.clock_now else dt.datetime.now(dt.timezone.utc)
+        if value is None:
+            raise GitHubSyncError("Trusted network time is unavailable; refusing timestamp-sensitive reconciliation")
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=dt.timezone.utc)
+        return value.astimezone(dt.timezone.utc)
+
+    def _iso_now(self) -> str:
+        return self._now_utc().replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+    def _validate_sensor_filename_date(self, name: str) -> dt.date:
+        return validate_sensor_filename_date(name, now_utc=self._now_utc())
+
+    def _validate_managed_file(self, name: str, raw: bytes) -> dict[str, Any]:
+        return validate_managed_file(name, raw, now_utc=self._now_utc())
+
+    def _merge_json_data(self, name: str, local_raw: bytes, remote_raw: bytes) -> bytes:
+        return merge_json_data(name, local_raw, remote_raw, now_utc=self._now_utc())
+
+    def _build_manifest(
+        self,
+        files: dict[str, bytes],
+        cached_manifest: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return build_manifest(files, cached_manifest=cached_manifest, now_utc=self._now_utc())
 
     def _request(
         self,
@@ -151,7 +183,7 @@ class GitHubSyncEngine:
                 if response.status_code == 403 and response.headers.get("X-RateLimit-Remaining") == "0":
                     reset = response.headers.get("X-RateLimit-Reset")
                     try:
-                        wait_seconds = max(0, int(reset) - int(time.time())) if reset else 60
+                        wait_seconds = max(0, int(reset) - int(self._now_utc().timestamp())) if reset else 60
                     except ValueError:
                         wait_seconds = 60
                     raise GitHubSyncError(f"GitHub API rate limit reached; retry after approximately {wait_seconds}s")
@@ -255,15 +287,22 @@ class GitHubSyncEngine:
                 cached_hash = cached.get("sha256") if isinstance(cached, dict) else None
                 cached_size = cached.get("size_bytes") if isinstance(cached, dict) else None
                 digest = hashlib.sha256(raw).hexdigest()
+                is_current_day = False
+                if is_sensor_csv_name(path.name):
+                    trusted_now = self._now_utc()
+                    file_date = self._validate_sensor_filename_date(path.name)
+                    iran_tz = dt.timezone(dt.timedelta(hours=3, minutes=30), "Asia/Tehran")
+                    is_current_day = file_date == trusted_now.astimezone(iran_tz).date()
                 is_trusted_unchanged = (
                     not force_validate
+                    and not is_current_day
                     and isinstance(cached_hash, str)
                     and digest == cached_hash
                     and (cached_size is None or cached_size == len(raw))
                     and b"\x00" not in raw
                 )
                 if not is_trusted_unchanged:
-                    validate_managed_file(path.name, raw)
+                    self._validate_managed_file(path.name, raw)
                 files[path.name] = raw
             except (OSError, ValueError) as exc:
                 invalid[path.name] = str(exc)
@@ -280,11 +319,11 @@ class GitHubSyncEngine:
             if destination.is_file():
                 try:
                     current = destination.read_bytes()
-                    validate_managed_file(name, current)
+                    self._validate_managed_file(name, current)
                     if name.endswith(".csv"):
                         raw, _ = merge_sensor_csv(current, raw)
                     else:
-                        raw = merge_json_data(name, current, raw)
+                        raw = self._merge_json_data(name, current, raw)
                 except (OSError, ValueError):
                     pass
             if destination.is_file():
@@ -360,18 +399,18 @@ class GitHubSyncEngine:
                 current = self._get_blob(remote_sha)
 
             try:
-                validate_managed_file(name, current)
+                self._validate_managed_file(name, current)
                 # Any remote deviation from the last verified manifest revision
                 # is unioned with that immutable baseline. Checking only row
                 # counts misses same-length truncation/replacement damage.
                 if expected_git_sha and not remote_matches_manifest:
                     backup = self._expected_backup(expected)
                     if backup is not None:
-                        validate_managed_file(name, backup)
+                        self._validate_managed_file(name, backup)
                         if name.endswith(".csv"):
                             current, _ = merge_sensor_csv(current, backup)
                         else:
-                            current = merge_json_data(name, current, backup)
+                            current = self._merge_json_data(name, current, backup)
                         self._baseline_reconciled = getattr(self, "_baseline_reconciled", 0) + 1
                         self.logger.debug("Merged %s with its last verified manifest revision", name)
                 return current
@@ -381,7 +420,7 @@ class GitHubSyncEngine:
                 # Prefer the validated local snapshot, then the verified blob.
                 if local_raw is not None:
                     try:
-                        validate_managed_file(name, local_raw)
+                        self._validate_managed_file(name, local_raw)
                         self.logger.warning("A repository data file failed validation; keeping the verified local copy", extra={"category": "SYNC"})
                         return local_raw
                     except ValueError:
@@ -389,7 +428,7 @@ class GitHubSyncEngine:
                 backup = self._expected_backup(expected)
                 if backup is not None:
                     try:
-                        validate_managed_file(name, backup)
+                        self._validate_managed_file(name, backup)
                         self.logger.debug("Remote %s failed validation; recovered its last verified revision", name)
                         return backup
                     except ValueError:
@@ -403,7 +442,7 @@ class GitHubSyncEngine:
         backup = self._expected_backup(expected)
         if backup is not None:
             try:
-                validate_managed_file(name, backup)
+                self._validate_managed_file(name, backup)
                 self.logger.info("Recovered missing remote history file %s from its verified manifest backup", name)
                 return backup
             except ValueError:
@@ -418,7 +457,7 @@ class GitHubSyncEngine:
             if name.endswith(".csv"):
                 merged, _ = merge_sensor_csv(local_raw, remote_raw)
                 return merged
-            return merge_json_data(name, local_raw, remote_raw)
+            return self._merge_json_data(name, local_raw, remote_raw)
         if local_raw is not None:
             return local_raw
         return remote_raw
@@ -595,7 +634,7 @@ class GitHubSyncEngine:
                 if self._managed_name(name) and not (self.data_dir / name).is_file():
                     invalid[name] = "file is listed in the manifest but missing locally"
 
-            completed_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            completed_at = self._iso_now()
             checked = len(files) + len(invalid)
             error_summary = (
                 f"{len(invalid)} integrity issue(s): " + ", ".join(sorted(invalid)[:8])
@@ -629,7 +668,7 @@ class GitHubSyncEngine:
                 )
             return result
         except Exception as exc:
-            completed_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            completed_at = self._iso_now()
             state.update({
                 "last_full_audit_at": completed_at,
                 "last_full_audit_files": len(invalid),
@@ -678,7 +717,7 @@ class GitHubSyncEngine:
             )
             if not trusted:
                 try:
-                    validate_managed_file(name, raw)
+                    self._validate_managed_file(name, raw)
                 except ValueError as exc:
                     invalid[name] = str(exc)
                     files.pop(name, None)
@@ -785,7 +824,7 @@ class GitHubSyncEngine:
         if state.get("auth_required"):
             state.update({"auth_required": False, "auth_error_kind": None, "auth_http_status": None, "auth_token_fingerprint": None})
 
-        state["last_attempt_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        state["last_attempt_at"] = self._iso_now()
         state["last_error"] = None
         state["last_error_kind"] = None
         try:
@@ -856,7 +895,7 @@ class GitHubSyncEngine:
                 remote_raw = self._remote_data_for(name, local_raw, remote_item, expected_files.get(name))
                 if remote_raw is not None:
                     try:
-                        validate_managed_file(name, remote_raw)
+                        self._validate_managed_file(name, remote_raw)
                     except ValueError:
                         remote_raw = None
                 chosen = self._merge(name, local_raw, remote_raw)
@@ -864,7 +903,7 @@ class GitHubSyncEngine:
                     if name in required_names:
                         raise GitHubSyncError(f"Required current-day sensor file is missing or invalid locally and no verified GitHub copy exists: {name}")
                     continue
-                validate_managed_file(name, chosen)
+                self._validate_managed_file(name, chosen)
                 merged_files[name] = chosen
                 if local_raw is None:
                     counts["downloaded"] += 1
@@ -886,11 +925,11 @@ class GitHubSyncEngine:
             manifest_raw = None
             if manifest_is_safe_to_update:
                 for name, raw in final_local.items():
-                    one = build_manifest({name: raw}, cached_manifest={"files": preserved_entries})
+                    one = self._build_manifest({name: raw}, cached_manifest={"files": preserved_entries})
                     preserved_entries[name] = one["files"][name]
                 new_manifest = {
                     "schema_version": 1,
-                    "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    "generated_at": self._iso_now(),
                     "file_count": len(preserved_entries),
                     "files": dict(sorted(preserved_entries.items())),
                 }
@@ -932,7 +971,7 @@ class GitHubSyncEngine:
                 "local_files_scoped": len(final_local),
                 "pending_local": None, "pending_known": True,
                 "last_commit": commit_sha or state.get("last_commit"),
-                "last_success_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "last_success_at": self._iso_now(),
                 "last_published_paths": list(self._last_commit_paths),
                 "last_sync_scope": "active_day",
             })
@@ -1026,7 +1065,7 @@ class GitHubSyncEngine:
                 "auth_token_fingerprint": None,
             })
 
-        state["last_attempt_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        state["last_attempt_at"] = self._iso_now()
         state["last_error"] = None
         state["last_error_kind"] = None
         try:
@@ -1066,14 +1105,14 @@ class GitHubSyncEngine:
                     remote_raw = self._remote_data_for(name, local_raw, remote_tree.get(name), expected_files.get(name))
                     if remote_raw is not None:
                         try:
-                            validate_managed_file(name, remote_raw)
+                            self._validate_managed_file(name, remote_raw)
                         except ValueError:
                             remote_raw = None
 
                     chosen = self._merge(name, local_raw, remote_raw)
                     if chosen is None:
                         continue
-                    validate_managed_file(name, chosen)
+                    self._validate_managed_file(name, chosen)
                     if name.endswith(".csv") and b"\x00" in chosen:
                         # Only sort/re-serialize files that actually contain the
                         # corruption marker; normal daily syncs avoid a full
@@ -1105,7 +1144,7 @@ class GitHubSyncEngine:
                     # Do not silently include invalid data in the manifest.
                     for bad_name, reason in final_invalid.items():
                         self.logger.warning("An invalid local history entry was skipped during weekly reconciliation", extra={"category": "AUDIT"})
-                new_manifest = build_manifest(final_local, cached_manifest=self._load_local_manifest())
+                new_manifest = self._build_manifest(final_local, cached_manifest=self._load_local_manifest())
                 old_entries = expected_files if isinstance(expected_files, dict) else {}
                 if old_entries and old_entries == new_manifest.get("files", {}):
                     old_stamp = remote_manifest.get("generated_at")
@@ -1164,7 +1203,7 @@ class GitHubSyncEngine:
                 "pending_local": 0,
                 "pending_known": True,
                 "last_commit": head_sha,
-                "last_full_audit_at": (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) if deep_audit else state.get("last_full_audit_at")),
+                "last_full_audit_at": (self._iso_now() if deep_audit else state.get("last_full_audit_at")),
                 "last_full_audit_files": (len(final_local) if deep_audit else state.get("last_full_audit_files", 0)),
                 "last_full_audit_error": None if deep_audit else state.get("last_full_audit_error"),
             })
@@ -1187,7 +1226,7 @@ class GitHubSyncEngine:
             # Only advance the successful-sync clock after the required active-day
             # files have been verified as present in this commit or already at the
             # exact desired Git blob SHA. A failed verification must not look fresh.
-            state["last_success_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            state["last_success_at"] = self._iso_now()
             state["last_published_paths"] = list(self._last_commit_paths)
             self._save_state(state)
             return {

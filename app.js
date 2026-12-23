@@ -39,6 +39,10 @@
     githubActionsHealth: null,
     githubActionsCheckedAt: 0,
     localHealthContext: null,
+    serverClockAnchor: null,
+    historySequence: {},
+    historyUpdatedAt: {},
+    dateInitializedFromServer: false,
   };
 
   const THEMES = ['midnight','cyberpunk','ocean','aurora','forest','sunset','candy','retro','matrix','light'];
@@ -218,6 +222,7 @@
     try {
       const oldData = state.dashboard;
       state.dashboard = await loadDashboard();
+      synchronizeServerClock(state.dashboard);
       renderDashboard(oldData);
     } catch (error) {
       showToast(`Dashboard refresh failed: ${error.message}`, 'error');
@@ -380,6 +385,7 @@
       : stateName === 'delayed'
         ? `Public telemetry is delayed: last confirmed publish ${formatDuration(ageSeconds)} ago; ${sampleNote}. ${fileNote}${nodeNote}`
         : `Public telemetry is stale or incomplete: last confirmed publish ${formatDuration(ageSeconds)} ago; ${sampleNote}. ${fileNote}${missingNote}${nodeNote} Do not use these values as live readings.`;
+    message += ' Age is estimated with this browser device clock; GitHub Pages cannot query the home server clock live.';
     return { state: stateName, label, ageSeconds, sampleAgeSeconds, snapshotTimestamp, latestSample, activeDayFileCount, message };
   }
 
@@ -401,23 +407,40 @@
 
 
   async function renderNodeData(board) {
+    const activeDate = state.mode === 'local'
+      ? (state.serverClockAnchor?.trusted ? tehranDateISO(currentDisplayDate()) : '')
+      : (state.dashboard?.server?.active_day || '');
+    if (!activeDate) return;
+
+    const now = performance.now();
+    if (state.historyUpdatedAt[board] && now - state.historyUpdatedAt[board] < 15000) return;
+    const sequence = (state.historySequence[board] || 0) + 1;
+    state.historySequence[board] = sequence;
+    state.historyUpdatedAt[board] = now;
     try {
-      const data = await loadData(board, 'daily', tehranDateISO());
+      const data = await loadData(board, 'daily', activeDate);
+      if (state.historySequence[board] !== sequence) return;
       const stats = nodeStats(data);
       const node = state.dashboard?.nodes?.[board];
       if (stats && node) {
-        animateValue(`temp-${board}`, stats.last.temperature, '', '°');
-        animateValue(`hum-${board}`, stats.last.humidity, '', '%');
+        // History owns analytics only. The large live values are sourced only
+        // from the latest validated /api/dashboard or published status node.
         const rangeText = `${formatNumber(stats.min,1)} / ${formatNumber(stats.max,1)}°`;
         const avgText = `${formatNumber(stats.avg,1)}°`;
         setText(`range-${board}`, rangeText);
         setText(`avg-${board}`, avgText);
-        setText(`latency-${board}`, node.latency_ms == null ? '--' : `${formatNumber(node.latency_ms)} ms`);
         setText(`samples-${board}`, formatNumber(node.samples ?? stats.count));
-        setText(`updated-${board}`, node.last_seen ? `Last sample ${formatRelative(node.last_seen)}` : 'No successful sample yet');
         toggleClass(`alert-${board}`, 'hidden', stats.max <= Number(state.dashboard?.thresholds?.temperature_alert_c ?? CONFIG.tempAlertDefault));
+      } else {
+        setText(`range-${board}`, '--');
+        setText(`avg-${board}`, '--');
       }
-    } catch (_) {}
+    } catch (_) {
+      if (state.historySequence[board] === sequence) {
+        setText(`range-${board}`, '--');
+        setText(`avg-${board}`, '--');
+      }
+    }
   }
 
   function renderNode(board, node, threshold, oldNode) {
@@ -439,7 +462,16 @@
 
     setText(`latency-${board}`, node?.latency_ms == null ? '--' : `${formatNumber(node.latency_ms)} ms`);
     setText(`samples-${board}`, formatNumber(node?.samples ?? 0));
-    setText(`updated-${board}`, node?.last_seen ? `Last sample ${formatRelative(node.last_seen)}` : 'No successful sample yet');
+    const clockTrusted = state.mode !== 'local' || Boolean(state.dashboard?.clock?.trusted);
+    const archived = node?.last_sample_archived !== false;
+    setText(`updated-${board}`, online && node?.last_sample_archived === false
+      ? (clockTrusted ? 'LIVE · NOT ARCHIVED' : 'LIVE · TIME UNVERIFIED · NOT ARCHIVED')
+      : node?.last_seen ? `Last sample ${formatRelative(node.last_seen)}`
+      : (online && !clockTrusted ? 'LIVE · TIME UNVERIFIED · NOT ARCHIVED' : 'No trusted sample timestamp yet'));
+    const diagnosticError = node?.last_error || node?.last_archive_error;
+    root.title = diagnosticError ? `Latest issue: ${diagnosticError}` : '';
+    root.dataset.timeTrusted = clockTrusted ? 'true' : 'false';
+    root.dataset.archived = archived ? 'true' : 'false';
     toggleClass(`alert-${board}`, 'hidden', !(Number(node?.temperature) > threshold));
 
     renderNodeData(board);
@@ -455,7 +487,9 @@
   function formatRelative(value) {
     const d = new Date(value);
     if (Number.isNaN(d.getTime())) return '--';
-    const deltaMs = Date.now() - d.getTime();
+    const now = displayReferenceDate();
+    if (!now) return 'TIME UNVERIFIED';
+    const deltaMs = now.getTime() - d.getTime();
     if (deltaMs < -60000) return `clock ahead by ${formatDuration(Math.abs(deltaMs) / 1000)}`;
     const minutes = Math.floor(deltaMs / 60000);
     if (minutes < 1) return 'just now';
@@ -622,10 +656,23 @@
   function updateOutageCountdown() {
     if (state.outageTick) clearTimeout(state.outageTick);
     const schedule = state.outage?.schedule || state.outage || {};
-    const now = Date.now();
-    const todayISO = tehranDateISO();
+    const referenceNow = displayReferenceDate();
+    if (!referenceNow) {
+      setPowerState(true, 'TIME UNVERIFIED', 'Waiting for trusted server time');
+      setText('countdown-label', 'CLOCK VERIFICATION REQUIRED');
+      setText('outage-countdown', '--:--:--');
+      setText('outage-message', 'The outage countdown is paused until the local server time is verified.');
+      setText('outage-start-time', '--:--');
+      setText('outage-end-time', '--:--');
+      setText('next-outage-time', '--');
+      $('outage-progress').style.width = '0%';
+      state.outageTick = setTimeout(updateOutageCountdown, 5000);
+      return;
+    }
+    const now = referenceNow.getTime();
+    const todayISO = tehranDateISO(referenceNow);
     const todayItem = schedule[todayISO];
-    const [hh,mm] = new Intl.DateTimeFormat('en-GB',{timeZone:CONFIG.timezone,hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date()).split(':').map(Number);
+    const [hh,mm] = new Intl.DateTimeFormat('en-GB',{timeZone:CONFIG.timezone,hour:'2-digit',minute:'2-digit',hour12:false}).format(referenceNow).split(':').map(Number);
     const minsNow = hh * 60 + mm;
 
     if (todayItem) {
@@ -979,16 +1026,17 @@
       const nodeList = Object.values(nodes);
       const online = nodeList.filter(node => node?.online).length;
       const total = nodeList.length;
+      const referenceMs = displayReferenceMs();
       const latestPoll = diag.last_poll ? Date.parse(diag.last_poll) : 0;
-      const pollFresh = latestPoll > 0 && (Date.now() - latestPoll) < Math.max(15000, (Number(diag.poll_interval_seconds) || 10) * 3 * 1000);
+      const pollFresh = referenceMs != null && latestPoll > 0 && (referenceMs - latestPoll) >= -60000 && (referenceMs - latestPoll) < Math.max(15000, (Number(diag.poll_interval_seconds) || 10) * 3 * 1000);
       const syncEnabled = Boolean(diag.github_sync_enabled);
       const authProblem = Boolean(sync.auth_required) || /401|403|permission|credential|token/i.test(String(diag.publish_error || sync.last_error || ''));
       const syncProblem = Boolean(diag.publish_error || sync.last_error);
       const auditAt = diag.next_full_audit_at ? Date.parse(diag.next_full_audit_at) : 0;
-      const auditRemaining = auditAt ? Math.max(0, Math.ceil((auditAt - Date.now()) / 1000)) : Number(diag.full_audit_interval_seconds) || 604800;
+      const auditRemaining = referenceMs != null && auditAt ? Math.max(0, Math.ceil((auditAt - referenceMs) / 1000)) : Number(diag.full_audit_interval_seconds) || 604800;
       const lastSuccessAt = diag.last_sync_success_at || sync.last_success_at;
       const lastAttemptAt = diag.last_sync_attempt_at || sync.last_attempt_at || diag.last_publish;
-      const lastSuccessAge = lastSuccessAt ? Math.max(0, (Date.now() - Date.parse(lastSuccessAt)) / 1000) : Infinity;
+      const lastSuccessAge = lastSuccessAt && referenceMs != null ? Math.max(0, (referenceMs - Date.parse(lastSuccessAt)) / 1000) : Infinity;
       const syncFresh = Number.isFinite(lastSuccessAge) && lastSuccessAge <= (Number(diag.publish_interval_seconds) || 300) * 2;
       const lastSync = lastSuccessAt ? `${formatRelative(lastSuccessAt)}${syncFresh ? '' : ' · stale'}` : 'No confirmed success yet';
       const lastAudit = diag.last_full_audit_at ? formatRelative(diag.last_full_audit_at) : 'First full audit is scheduled 7 days after startup';
@@ -1058,7 +1106,7 @@
     try {
       const response = await fetchWithTimeout(url, { cache: 'no-store' }, 5500);
       if (!response.ok) return {
-        state: 'unknown', checkedAt: new Date().toISOString(), sourceTime: null, ageSeconds: null,
+        state: 'unknown', checkedAt: displayReferenceDate()?.toISOString() || null, sourceTime: null, ageSeconds: null,
         detail: `ArzPulse could not be verified directly (HTTP ${response.status}). This may be a network/CORS restriction, not proof the source is down.`,
       };
       const payload = await response.json();
@@ -1067,23 +1115,28 @@
       const dollarValid = Number.isFinite(Number(payload?.dollarPrice)) && Number(payload.dollarPrice) > 0;
       const goldValid = Number.isFinite(Number(payload?.gold18K)) && Number(payload.gold18K) > 0;
       if (!dollarValid || !goldValid || !Number.isFinite(time)) return {
-        state: 'error', checkedAt: new Date().toISOString(), sourceTime: sourceTime || null, ageSeconds: null,
+        state: 'error', checkedAt: displayReferenceDate()?.toISOString() || null, sourceTime: sourceTime || null, ageSeconds: null,
         detail: 'ArzPulse latest.json was reached, but its timestamp or price values are invalid.',
       };
-      const ageSeconds = Math.floor((Date.now() - time) / 1000);
+      const referenceMs = displayReferenceMs();
+      if (referenceMs == null) return {
+        state: 'unverified', checkedAt: null, sourceTime, ageSeconds: null,
+        detail: 'ArzPulse responded, but freshness is not classified because the trusted server clock is unavailable.',
+      };
+      const ageSeconds = Math.floor((referenceMs - time) / 1000);
       const clockSkew = ageSeconds < -300;
       const derived = payload.derivedStale || {};
       const stale = clockSkew || ageSeconds < 0 || ageSeconds > 1200 || derived.dollar === true || derived.gold18K === true;
       return {
-        state: stale ? 'stale' : 'fresh', checkedAt: new Date().toISOString(), sourceTime,
+        state: stale ? 'stale' : 'fresh', checkedAt: displayReferenceDate()?.toISOString() || null, sourceTime,
         ageSeconds: Math.max(0, ageSeconds),
         detail: stale
-          ? `ArzPulse source is reachable and contains valid values, but its timestamp is ${clockSkew ? 'ahead of the PC clock' : `${formatDuration(Math.max(0, ageSeconds))} old`}.`
+          ? `ArzPulse source is reachable and contains valid values, but its timestamp is ${clockSkew ? (state.mode === 'local' ? 'ahead of the trusted server clock' : 'ahead of the unverified browser clock') : `${formatDuration(Math.max(0, ageSeconds))} old`}.`
           : `ArzPulse latest.json is reachable and current (${formatDuration(ageSeconds)} old).`,
       };
     } catch (error) {
       return {
-        state: 'unknown', checkedAt: new Date().toISOString(), sourceTime: null, ageSeconds: null,
+        state: 'unknown', checkedAt: displayReferenceDate()?.toISOString() || null, sourceTime: null, ageSeconds: null,
         detail: `The browser could not verify ArzPulse directly (${error.message}). This may be CORS, network, or rate limiting; it is not treated as an upstream failure.`,
       };
     }
@@ -1106,7 +1159,10 @@
     const root = $('component-health-grid');
     if (!root) return;
     root.innerHTML = items.length ? items.join('') : '<div class="component-health-empty">No component checks are available yet.</div>';
-    setText('component-health-updated', `Checked ${tehranFormatter({hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}).format(new Date())}`);
+    const checkedAt = displayReferenceDate();
+    setText('component-health-updated', checkedAt
+      ? `Checked ${tehranFormatter({hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}).format(checkedAt)}`
+      : 'Check time unverified');
   }
 
   function renderLocalComponentHealth(diag, nodes = {}) {
@@ -1118,7 +1174,7 @@
       const online = Boolean(node.online);
       const sample = node.last_success || node.last_seen;
       const detail = online
-        ? `${formatNumber(node.temperature,1)} °C · ${formatNumber(node.humidity,1)}% humidity · ${formatNumber(node.latency_ms)} ms response`
+        ? `${formatNumber(node.temperature,1)} °C · ${formatNumber(node.humidity,1)}% humidity · ${formatNumber(node.latency_ms)} ms response${node.last_archive_error ? ` · archive warning: ${node.last_archive_error}` : ''}`
         : (node.last_error || 'No recent successful sensor response.');
       const meta = `Last update: ${sample ? formatRelative(sample) : 'not received'} · samples: ${formatNumber(node.samples || 0)} · failures: ${formatNumber(node.consecutive_failures || 0)}`;
       items.push(healthCard(node.name || (board === 'esp32_1' ? 'Room 1 · Hub' : 'Room 2 · Sensor S3'), online ? 'healthy' : 'offline', detail, meta));
@@ -1128,7 +1184,8 @@
     const syncEnabled = Boolean(diag.github_sync_enabled);
     const lastSync = diag.last_sync_success_at || sync.last_success_at;
     const syncError = diag.last_sync_error || sync.last_error || diag.publish_error || '';
-    const syncAge = lastSync ? (Date.now() - Date.parse(lastSync)) / 1000 : Infinity;
+    const referenceMs = displayReferenceMs();
+    const syncAge = lastSync && referenceMs != null ? (referenceMs - Date.parse(lastSync)) / 1000 : Infinity;
     const syncIsStale = !Number.isFinite(syncAge) || syncAge > (Number(diag.publish_interval_seconds) || 300) * 2;
     const syncState = !syncEnabled ? 'not configured' : syncError ? 'degraded' : diag.sync_in_progress ? 'running' : lastSync && syncIsStale ? 'warning' : lastSync ? 'healthy' : 'unknown';
     const result = diag.last_sync_result || {};
@@ -1454,8 +1511,56 @@
     navigator.serviceWorker.register('./sw.js').catch(error => console.warn('Offline shell could not be enabled:', error));
   }
 
+  function synchronizeServerClock(payload) {
+    const clock = payload?.clock;
+    const serverTime = payload?.server_time_utc || clock?.server_time_utc;
+    const epoch = Date.parse(serverTime || '');
+    const trusted = state.mode === 'local' && Boolean(clock?.trusted) && Number.isFinite(epoch);
+    state.serverClockAnchor = trusted ? {
+      epoch,
+      performanceAt: performance.now(),
+      trusted: true,
+      maxHoldoverMs: Math.max(60_000, Number(clock?.max_holdover_seconds || 86400) * 1000),
+    } : null;
+    if (trusted && !state.dateInitializedFromServer) {
+      state.date = tehranDateISO(new Date(epoch));
+      if ($('chart-date')) $('chart-date').value = state.date;
+      state.dateInitializedFromServer = true;
+    }
+    updateClock();
+  }
+
+  function currentDisplayDate() {
+    const anchor = state.serverClockAnchor;
+    if (state.mode !== 'local' || !anchor?.trusted) return null;
+    const elapsed = performance.now() - anchor.performanceAt;
+    if (!Number.isFinite(elapsed) || elapsed < 0 || elapsed > anchor.maxHoldoverMs) {
+      state.serverClockAnchor = null;
+      return null;
+    }
+    return new Date(anchor.epoch + elapsed);
+  }
+
+  // Local data decisions must never fall back to the Windows/browser wall clock.
+  // The static GitHub Pages mirror cannot reach the private PC server, so its
+  // browser-clock estimates are explicitly unverified in the public UI.
+  function displayReferenceDate() {
+    return state.mode === 'local' ? currentDisplayDate() : new Date();
+  }
+
+  function displayReferenceMs() {
+    const reference = displayReferenceDate();
+    return reference ? reference.getTime() : null;
+  }
+
   function updateClock() {
-    const now = new Date();
+    const serverNow = currentDisplayDate();
+    const now = serverNow || new Date();
+    const source = state.mode === 'local'
+      ? (serverNow ? 'SERVER · VERIFIED' : 'DEVICE · UNVERIFIED')
+      : state.mode === 'public' ? 'DEVICE · UNVERIFIED' : 'CLOCK VERIFYING';
+    setText('clock-source', source);
+    $('clock-source')?.setAttribute('data-state', serverNow ? 'trusted' : 'unverified');
     setText('iran-clock', tehranFormatter({hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}).format(now));
     setText('iran-date', `${formatDate(now,{weekday:'short',year:'numeric',month:'short',day:'numeric'})} • ${formatJalali(now)}`);
   }
@@ -1549,7 +1654,8 @@
         const goldAsset = goldResponse.ok ? await goldResponse.json() : null;
         const sourceTime = market.source_timestamp || status.source_timestamp || market.updated_at || status.generated_at;
         const parsed = sourceTime ? Date.parse(sourceTime) : NaN;
-        const age = Number.isFinite(parsed) ? Math.floor((Date.now() - parsed) / 1000) : Infinity;
+        const pageReferenceMs = displayReferenceMs();
+        const age = Number.isFinite(parsed) && pageReferenceMs != null ? Math.floor((pageReferenceMs - parsed) / 1000) : Infinity;
         const clockSkew = age < -300;
         const stale = clockSkew || age < 0 || age > 1200 || market.usd_stale === true || market.gold_stale === true || status.ok === false;
         const health = { state: stale ? (clockSkew ? 'clock-skew' : 'stale') : 'fresh', ageSeconds: Number.isFinite(age) ? Math.max(0, age) : null };
@@ -1573,7 +1679,7 @@
         setText('market-gold-state', market.gold_stale || stale ? 'Stale or unverified source' : 'Source timestamp validated');
         setText('market-source', String(status.source || 'ArzPulse'));
         setText('market-age', `Source age: ${Number.isFinite(age) ? formatDuration(Math.max(0, age)) : '--'}`);
-        marketNextRefreshAt = Date.now() + 300000;
+        marketNextRefreshAt = performance.now() + 300000;
         setText('market-next', '5-minute safety refresh');
         setText('market-last', `Published: ${status.generated_at ? formatRelative(status.generated_at) : market.updated_at ? formatRelative(market.updated_at) : '--'}`);
         setText('market-detail', `GitHub Pages read-only snapshot • source time: ${sourceTime || 'unknown'} • generated: ${status.generated_at || market.updated_at || 'unknown'} • ${stale ? 'Last-known prices are still shown; freshness is degraded.' : 'Source age is within the 20-minute acceptance window.'}`);
@@ -1594,7 +1700,8 @@
       const ready = Boolean(diag.market_proxy_ready && market);
       const sourceTime = market?.source_timestamp || diag.market_source_timestamp || market?.updated_at;
       const parsed = sourceTime ? Date.parse(sourceTime) : NaN;
-      const sourceAge = Number.isFinite(parsed) ? Math.floor((Date.now() - parsed) / 1000) : Infinity;
+      const localReferenceMs = displayReferenceMs();
+      const sourceAge = Number.isFinite(parsed) && localReferenceMs != null ? Math.floor((localReferenceMs - parsed) / 1000) : Infinity;
       const proxyAge = Number(diag.market_proxy_age_seconds);
       const stale = !ready || !Number.isFinite(sourceAge) || sourceAge < -300 || sourceAge > Number(diag.market_max_source_age_seconds || 1200) || market?.usd_stale || market?.gold_stale;
       if (badge) { badge.textContent = !ready ? 'NO SNAPSHOT' : stale ? 'STALE / DEGRADED' : 'LIVE CACHE'; badge.dataset.state = !ready ? 'error' : stale ? 'stale' : 'live'; }
@@ -1604,7 +1711,7 @@
       setText('market-gold-state', market?.gold_stale || stale ? 'Source value is stale' : 'Source value validated');
       setText('market-source', String(diag.market_proxy_source || 'Unknown').replace(/^https?:\/\//, '').split('/')[0]);
       setText('market-age', `Source age: ${Number.isFinite(sourceAge) ? formatDuration(Math.max(0, sourceAge)) : '--'} • cache ${Number.isFinite(proxyAge) ? formatDuration(proxyAge) : '--'}`);
-      marketNextRefreshAt = Date.now() + Math.max(0, Number(diag.market_next_refresh_in_seconds) || 0) * 1000;
+      marketNextRefreshAt = performance.now() + Math.max(0, Number(diag.market_next_refresh_in_seconds) || 0) * 1000;
       setText('market-next', formatCountdown(diag.market_next_refresh_in_seconds));
       setText('market-last', `Last attempt: ${diag.market_last_attempt_at ? formatRelative(diag.market_last_attempt_at) : '--'}`);
       setText('market-detail', ready
@@ -1621,7 +1728,7 @@
 
   function tickMarketCountdown() {
     if (!marketNextRefreshAt) return;
-    setText('market-next', formatCountdown(Math.max(0, Math.ceil((marketNextRefreshAt - Date.now()) / 1000))));
+    setText('market-next', formatCountdown(Math.max(0, Math.ceil((marketNextRefreshAt - performance.now()) / 1000))));
   }
 
   async function boot() {

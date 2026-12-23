@@ -363,9 +363,9 @@ def test_deep_audit_forces_full_validation_and_persists_timestamp(tmp_path, monk
     calls = []
     original_validate = sync_engine.validate_managed_file
 
-    def tracked_validate(filename, contents):
+    def tracked_validate(filename, contents, **kwargs):
         calls.append(filename)
-        return original_validate(filename, contents)
+        return original_validate(filename, contents, **kwargs)
 
     monkeypatch.setattr(sync_engine, "validate_managed_file", tracked_validate)
     result = engine.sync_once(deep_audit=True)
@@ -534,3 +534,42 @@ def test_invalid_remote_status_preserves_valid_local_copy_without_manifest_backu
     remote_sha = git_blob_sha(remote)
     recovered = engine._remote_data_for("status.json", local, {"sha": remote_sha}, None)
     assert recovered == local
+
+
+def test_cached_future_dated_csv_is_rejected_even_without_full_audit(tmp_path):
+    import datetime as dt
+    from sync_core import build_manifest
+
+    now = dt.datetime(2026, 12, 23, 8, 0, tzinfo=dt.timezone.utc)
+    future_name = "esp32_s3_2026-12-24.csv"
+    raw = b"time,temperature,humidity\n12:00:00,23.5,45.0\n"
+    (tmp_path / future_name).write_bytes(raw)
+    (tmp_path / "sync_manifest.json").write_text(
+        jsonlib.dumps(build_manifest({future_name: raw})), encoding="utf-8"
+    )
+    engine = GitHubSyncEngine(
+        tmp_path, "test", "repo", "main", "test-token", clock_now=lambda: now
+    )
+    files, invalid = engine._read_local_files(force_validate=False)
+    assert future_name not in files
+    assert "future-dated" in invalid[future_name]
+
+
+def test_cached_current_day_csv_is_checked_for_future_sample_time(tmp_path):
+    import datetime as dt
+    from sync_core import build_manifest
+
+    # 08:00 UTC is 11:30 in Tehran; the 12:00 row is ahead by 30 minutes.
+    now = dt.datetime(2026, 12, 23, 8, 0, tzinfo=dt.timezone.utc)
+    current_name = "esp32_s3_2026-12-23.csv"
+    raw = b"time,temperature,humidity\n12:00:00,23.5,45.0\n"
+    (tmp_path / current_name).write_bytes(raw)
+    (tmp_path / "sync_manifest.json").write_text(
+        jsonlib.dumps(build_manifest({current_name: raw})), encoding="utf-8"
+    )
+    engine = GitHubSyncEngine(
+        tmp_path, "test", "repo", "main", "test-token", clock_now=lambda: now
+    )
+    files, invalid = engine._read_local_files(force_validate=False)
+    assert current_name not in files
+    assert "ahead of trusted server time" in invalid[current_name]

@@ -33,7 +33,9 @@ from flask import Flask, jsonify, request, send_from_directory
 from werkzeug.utils import secure_filename
 
 from sync_engine import GitHubSyncEngine
-from sync_core import canonicalize_sensor_csv, parse_sensor_csv
+from sync_core import canonicalize_sensor_csv, parse_sensor_csv, validate_managed_file
+from trusted_clock import TrustedClock
+from repo_audit import audit_repository_files
 
 # In a PyInstaller build, persistent data/config belongs beside the executable,
 # while immutable application assets live in the bundled resource directory.
@@ -210,17 +212,19 @@ else:
     GITHUB_TOKEN_SOURCE = "not configured"
 
 BOARDS = {
-    "esp32_1": {"name": "Room 1 • Hub", "short": "Room 1", "url": ESP32_HUB_URL},
-    "esp32_s3": {"name": "Room 2 • Sensor S3", "short": "Room 2", "url": ESP32_S3_URL},
+    "esp32_1": {"name": "Room 1 • Hub", "short": "Room 1", "url": ESP32_HUB_URL, "node_id": "esp32_hub"},
+    "esp32_s3": {"name": "Room 2 • Sensor S3", "short": "Room 2", "url": ESP32_S3_URL, "node_id": "esp32_s3"},
 }
 
 # Iran uses UTC+03:30. This fixed offset is intentional: it avoids host OS
 # timezone database differences and matches current Iran civil time.
 IRAN_TZ = dt.timezone(dt.timedelta(hours=3, minutes=30), "Asia/Tehran")
+TRUSTED_CLOCK = TrustedClock(refresh_seconds=300, max_holdover_seconds=24 * 60 * 60)
 OUTAGE_FILE = DATA_DIR / "outage_schedule.json"
 STATUS_FILE = DATA_DIR / "status.json"
 SYNC_MANIFEST_FILE = DATA_DIR / "sync_manifest.json"
 SYNC_STATE_FILE = DATA_DIR / ".sync-state.json"
+REPO_AUDIT_STATE_FILE = DATA_DIR / "repo_audit_state.json"
 
 # Outages are 2 hours, on a rolling 09:00..21:00 six-slot cycle.
 SLOTS = (9, 11, 13, 15, 17, 19)
@@ -241,7 +245,8 @@ class ColorFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         color = self.COLORS.get(record.levelno, self.RESET)
         level = record.levelname.upper().ljust(8)
-        stamp = iran_now().strftime("%H:%M:%S")
+        trusted_stamp = TRUSTED_CLOCK.now_iran() if TRUSTED_CLOCK.is_trusted() else None
+        stamp = trusted_stamp.strftime("%H:%M:%S") if trusted_stamp else "--:--:--"
         category = getattr(record, "category", "SYS").upper().ljust(7)
         message = super().format(record)
         return f"{color}[{level}]\033[0m {stamp} │ \033[96m[{category}]\033[0m {message}"
@@ -294,9 +299,11 @@ class LogBufferHandler(logging.Handler):
 
     def emit(self, record: logging.LogRecord) -> None:
         try:
+            trusted_stamp = TRUSTED_CLOCK.now_iran() if TRUSTED_CLOCK.is_trusted() else None
             row = {
                 "id": 0,
-                "timestamp": dt.datetime.fromtimestamp(record.created, IRAN_TZ).isoformat(timespec="seconds"),
+                "timestamp": trusted_stamp.replace(microsecond=0).isoformat() if trusted_stamp else None,
+                "timestamp_trusted": bool(trusted_stamp),
                 "level": record.levelname.upper(),
                 "category": str(getattr(record, "category", "SYS")).upper(),
                 "message": record.getMessage()[:1200],
@@ -333,6 +340,7 @@ worker_started = False
 sync_worker_started = False
 integrity_audit_worker_started = False
 market_worker_started = False
+clock_worker_started = False
 worker_stop_event = threading.Event()
 market_lock = threading.RLock()
 market_snapshot: dict[str, Any] | None = None
@@ -357,8 +365,10 @@ sensors: dict[str, dict[str, Any]] = {
     key: {
         "temperature": None,
         "humidity": None,
-        "last_seen_epoch": 0.0,
+        "last_seen_monotonic": 0.0,
         "last_success": None,
+        "last_sample_archived": False,
+        "last_archive_error": None,
         "last_error": None,
         "latency_ms": None,
         "samples": 0,
@@ -368,7 +378,7 @@ sensors: dict[str, dict[str, Any]] = {
 }
 
 runtime: dict[str, Any] = {
-    "started_at": time.time(),
+    "started_at_monotonic": time.monotonic(),
     "last_poll": None,
     "last_publish": None,
     "last_publish_ok": None,
@@ -382,6 +392,7 @@ runtime: dict[str, Any] = {
     "last_sync_duration_seconds": None,
     "last_full_audit_at": None,
     "next_full_audit_at": None,
+    "last_repo_audit": None,
     "market_sensor_requests": 0,
     "market_sensor_successes": 0,
     "market_sensor_failures": 0,
@@ -392,16 +403,35 @@ runtime: dict[str, Any] = {
 }
 
 # ----------------------------- time/helpers ---------------------------------
+def trusted_utc_now() -> dt.datetime | None:
+    """Return trusted UTC only while the HTTPS quorum anchor is within holdover."""
+    return TRUSTED_CLOCK.now_utc() if TRUSTED_CLOCK.is_trusted() else None
+
+
 def iran_now() -> dt.datetime:
-    return dt.datetime.now(IRAN_TZ).replace(microsecond=0)
+    """Current Tehran time for visual-only fallbacks; never use for persisted telemetry."""
+    trusted = TRUSTED_CLOCK.now_iran() if TRUSTED_CLOCK.is_trusted() else None
+    return (trusted or dt.datetime.now(IRAN_TZ)).replace(microsecond=0)
 
 
-def iso_now() -> str:
-    return iran_now().isoformat()
+def iso_now() -> str | None:
+    """Trusted timestamp for records and APIs; None means time is not verified."""
+    trusted = TRUSTED_CLOCK.now_iran() if TRUSTED_CLOCK.is_trusted() else None
+    return trusted.replace(microsecond=0).isoformat() if trusted else None
 
 
 def today() -> dt.date:
+    """Calendar date for the UI; timestamped writes separately require trusted time."""
     return iran_now().date()
+
+
+def iso_from_monotonic(started_at: float) -> str | None:
+    """Translate a monotonic event age back into a trusted calendar timestamp."""
+    now_iran = TRUSTED_CLOCK.now_iran() if TRUSTED_CLOCK.is_trusted() else None
+    if now_iran is None:
+        return None
+    elapsed = max(0.0, time.monotonic() - float(started_at))
+    return (now_iran - dt.timedelta(seconds=elapsed)).replace(microsecond=0).isoformat()
 
 
 def valid_date(value: Any) -> bool:
@@ -514,6 +544,8 @@ def generate_schedule(reference_date: dt.date, reference_start_hour: int, span: 
 
 def ensure_outage_schedule() -> None:
     global outage_schedule
+    if not TRUSTED_CLOCK.is_trusted():
+        return
     with state_lock:
         if not outage_schedule:
             outage_schedule = default_schedule()
@@ -546,6 +578,8 @@ ensure_outage_schedule()
 
 
 def update_outage_from_reference(date_value: str, start: str, end: str) -> dict[str, dict[str, str]]:
+    if not TRUSTED_CLOCK.is_trusted():
+        raise ValueError("trusted server time is unavailable; outage schedule was not changed")
     if not valid_date(date_value) or not valid_hhmm(start) or not valid_hhmm(end):
         raise ValueError("invalid date or time")
     if minutes_of(start) < 540 or minutes_of(end) > 1260:
@@ -625,13 +659,28 @@ def read_samples(board: str, date_value: str) -> list[dict[str, Any]]:
 # without sharing mutable requests.Session state with each other or GitHub sync.
 sensor_sessions = {board: requests.Session() for board in BOARDS}
 for _sensor_session in sensor_sessions.values():
-    _sensor_session.headers.update({"User-Agent": "PySmartHome-PC/4.9.0"})
+    _sensor_session.headers.update({"User-Agent": "PySmartHome-PC/5.0.0"})
 github_session = requests.Session()
 
 
-def normalize_sensor_payload(payload: Any) -> tuple[float, float]:
+def normalize_sensor_payload(
+    payload: Any,
+    expected_node: str | None = None,
+    max_sensor_age_ms: int = 30_000,
+) -> tuple[float, float]:
     if not isinstance(payload, dict):
         raise ValueError("sensor payload is not an object")
+    if expected_node is not None:
+        received_node = str(payload.get("node", "")).strip()
+        if received_node != expected_node:
+            raise ValueError(f"wrong sensor node identity: expected {expected_node}, received {received_node or 'missing'}")
+    if payload.get("sensor_age_ms") is not None:
+        try:
+            sensor_age_ms = float(payload["sensor_age_ms"])
+        except (TypeError, ValueError) as exc:
+            raise ValueError("invalid sensor_age_ms") from exc
+        if not math.isfinite(sensor_age_ms) or sensor_age_ms < 0 or sensor_age_ms > max_sensor_age_ms:
+            raise ValueError(f"sensor sample is stale or has an invalid age ({sensor_age_ms:g} ms)")
     temperature = payload.get("temperature", payload.get("temp"))
     humidity = payload.get("humidity", payload.get("hum"))
     temperature = float(temperature)
@@ -650,16 +699,31 @@ def poll_board(board: str) -> None:
         response = sensor_sessions[board].get(url, timeout=HTTP_TIMEOUT)
         latency = int((time.perf_counter() - started) * 1000)
         response.raise_for_status()
-        temperature, humidity = normalize_sensor_payload(response.json())
-        stamp = iran_now()
-        append_sample(board, temperature, humidity, stamp)
+        payload = response.json()
+        temperature, humidity = normalize_sensor_payload(payload, expected_node=BOARDS[board]["node_id"])
+        trusted_stamp = TRUSTED_CLOCK.now_iran() if TRUSTED_CLOCK.is_trusted() else None
+        archived = False
+        archive_error = None
+        if trusted_stamp is not None:
+            try:
+                append_sample(board, temperature, humidity, trusted_stamp.replace(microsecond=0))
+                archived = True
+            except OSError as exc:
+                # Disk/storage faults must not make a healthy ESP32 appear offline.
+                archive_error = f"{type(exc).__name__}: {str(exc)[:180]}"
+                logger.error("Live sensor value received but CSV archival failed • %s • %s", BOARDS[board]["name"], archive_error, extra={"category": "DATA"})
+        else:
+            archive_error = "Trusted network time is unavailable; timestamped archival is paused"
+            logger.warning("Live value received but not archived • trusted network time is unavailable", extra={"category": "CLOCK"})
         with state_lock:
             s = sensors[board]
             s.update({
                 "temperature": temperature,
                 "humidity": humidity,
-                "last_seen_epoch": time.time(),
-                "last_success": iso_now(),
+                "last_seen_monotonic": time.monotonic(),
+                "last_success": trusted_stamp.replace(microsecond=0).isoformat() if trusted_stamp else None,
+                "last_sample_archived": archived,
+                "last_archive_error": archive_error,
                 "last_error": None,
                 "latency_ms": latency,
                 "samples": int(s["samples"]) + 1,
@@ -698,6 +762,21 @@ def _atomic_write(path: Path, raw: bytes) -> None:
         os.replace(temporary, path)
 
 
+def load_repo_audit_state() -> dict[str, Any] | None:
+    try:
+        payload = json.loads(REPO_AUDIT_STATE_FILE.read_text(encoding="utf-8"))
+        return payload if isinstance(payload, dict) else None
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def save_repo_audit_state(payload: dict[str, Any]) -> None:
+    try:
+        _atomic_write(REPO_AUDIT_STATE_FILE, (json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+    except OSError as exc:
+        logger.warning("Repository audit status could not be persisted: %s", exc, extra={"category": "AUDIT"})
+
+
 def github_sync_engine() -> GitHubSyncEngine:
     return GitHubSyncEngine(
         data_dir=DATA_DIR,
@@ -709,6 +788,7 @@ def github_sync_engine() -> GitHubSyncEngine:
         session=github_session,
         logger=logger,
         io_lock=data_lock,
+        clock_now=trusted_utc_now,
     )
 
 
@@ -733,6 +813,8 @@ def build_status_snapshot() -> dict[str, Any]:
     GitHub Pages proves that this snapshot was committed, but its age is still
     checked by the browser; it is never treated as proof of live sensor health.
     """
+    if not TRUSTED_CLOCK.is_trusted() or not iso_now():
+        raise RuntimeError("Trusted server time is unavailable; refusing to publish a timestamped snapshot")
     sync_state = github_sync_status()
     generated_at = iso_now()
     active_day = today().isoformat()
@@ -761,14 +843,16 @@ def build_status_snapshot() -> dict[str, Any]:
             continue
 
     with state_lock:
-        now_ts = time.time()
+        now_mono = time.monotonic()
         nodes = {
             board: {
                 "name": cfg["name"],
-                "online": (now_ts - float(sensors[board]["last_seen_epoch"])) <= NODE_TIMEOUT,
+                "node_id": cfg["node_id"],
+                "online": (sensors[board]["last_seen_monotonic"] > 0 and (now_mono - float(sensors[board]["last_seen_monotonic"])) <= NODE_TIMEOUT),
                 "temperature": sensors[board]["temperature"],
                 "humidity": sensors[board]["humidity"],
                 "last_seen": sensors[board]["last_success"],
+                "last_sample_archived": sensors[board].get("last_sample_archived", False),
                 "latency_ms": sensors[board]["latency_ms"],
                 "samples": sensors[board]["samples"],
                 "consecutive_failures": sensors[board]["consecutive_failures"],
@@ -779,9 +863,10 @@ def build_status_snapshot() -> dict[str, Any]:
             "schema_version": 6,
             "generated_at": generated_at,
             "timezone": "Asia/Tehran",
+            "clock": TRUSTED_CLOCK.status(),
             "nodes": nodes,
             "server": {
-                "uptime_seconds": max(0, int(now_ts - runtime["started_at"])),
+                "uptime_seconds": max(0, int(now_mono - runtime["started_at_monotonic"])),
                 "last_poll": runtime["last_poll"],
                 # last_publish remains for backwards compatibility. New clients
                 # use snapshot age and last_successful_sync_at as separate facts.
@@ -813,6 +898,14 @@ def publish_to_github_once(deep_audit: bool = False) -> bool:
     """
     sync_started = time.monotonic()
     attempt_at = iso_now()
+    if not TRUSTED_CLOCK.is_trusted() or not attempt_at:
+        with state_lock:
+            runtime["last_publish_ok"] = False
+            runtime["publish_error"] = "Trusted network time is unavailable; timestamped publishing is paused"
+            runtime["last_sync_error"] = runtime["publish_error"]
+            runtime["last_sync_duration_seconds"] = round(time.monotonic() - sync_started, 2)
+        logger.error("GitHub publication paused • trusted HTTPS time quorum is unavailable", extra={"category": "CLOCK"})
+        return False
     with state_lock:
         runtime["last_sync_attempt_at"] = attempt_at
 
@@ -966,12 +1059,12 @@ def validate_market_snapshot(payload: Any) -> dict[str, Any]:
         source_dt = _parse_market_datetime(source_timestamp)
     except (ValueError, TypeError, OverflowError) as exc:
         raise ValueError("invalid source_timestamp") from exc
-    now_utc = dt.datetime.now(dt.timezone.utc)
-    source_age = int((now_utc - source_dt).total_seconds())
-    clock_skew = source_age < -60
-    source_stale = source_age > MARKET_MAX_SOURCE_AGE_SECONDS or clock_skew
+    now_utc = trusted_utc_now()
+    source_age = int((now_utc - source_dt).total_seconds()) if now_utc else None
+    clock_skew = source_age is not None and source_age < -60
+    source_stale = source_age is None or source_age > MARKET_MAX_SOURCE_AGE_SECONDS or clock_skew
     normalized["source_timestamp"] = source_timestamp
-    normalized["source_age_seconds"] = max(0, source_age)
+    normalized["source_age_seconds"] = max(0, source_age) if source_age is not None else None
     normalized["usd_stale"] = bool(payload.get("usd_stale", True)) or source_stale
     normalized["gold_stale"] = bool(payload.get("gold_stale", True)) or source_stale
     return normalized
@@ -979,7 +1072,7 @@ def validate_market_snapshot(payload: Any) -> dict[str, Any]:
 
 def _persist_market_cache(payload: dict[str, Any], fetched_at: float) -> None:
     """Atomically persist the last valid snapshot for offline/restart recovery."""
-    wrapper = {"saved_at": fetched_at, "snapshot": payload}
+    wrapper = {"saved_at": iso_now(), "snapshot": payload}
     temporary = MARKET_CACHE_FILE.with_suffix(".json.tmp")
     try:
         MARKET_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
@@ -1051,12 +1144,14 @@ def _normalize_market_document(value: dict[str, Any]) -> dict[str, Any]:
         return converted
 
     source_time = _parse_market_datetime(value.get("timestamp"))
-    now_utc = dt.datetime.now(dt.timezone.utc)
+    now_utc = trusted_utc_now()
+    if now_utc is None:
+        raise ValueError("trusted server time is not available; market data cannot be validated yet")
     too_old = now_utc - source_time > dt.timedelta(seconds=MARKET_MAX_AGE_SECONDS) or source_time - now_utc > dt.timedelta(minutes=5)
     stale_flags = value.get("derivedStale") if isinstance(value.get("derivedStale"), dict) else {}
     normalized = {
         "v": 1,
-        "updated_at": dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+        "updated_at": now_utc.replace(microsecond=0).isoformat().replace("+00:00", "Z"),
         "source_timestamp": source_time.replace(microsecond=0).isoformat().replace("+00:00", "Z"),
         "source_age_seconds": max(0, int((now_utc - source_time).total_seconds())),
         "usd_toman": to_toman(value.get("dollarPrice"), "dollarPrice"),
@@ -1073,7 +1168,7 @@ def _market_source_headers(source_url: str) -> dict[str, str]:
         "Accept": "application/vnd.github.raw+json" if is_api else "application/json",
         "Cache-Control": "no-cache",
         "Accept-Encoding": "identity",
-        "User-Agent": "PySmartHome-PC/4.9.0 market-proxy",
+        "User-Agent": "PySmartHome-PC/5.0.0 market-proxy",
         "Connection": "close",
     }
     if is_api and GITHUB_TOKEN:
@@ -1088,14 +1183,13 @@ def load_market_cache() -> bool:
     try:
         wrapper = json.loads(MARKET_CACHE_FILE.read_text(encoding="utf-8"))
         payload = validate_market_snapshot(wrapper.get("snapshot"))
-        saved_at = float(wrapper.get("saved_at", 0))
-        if not math.isfinite(saved_at) or saved_at <= 0:
-            raise ValueError("invalid cache timestamp")
+        source_age = _market_source_age(payload)
+        fetched_at = time.monotonic()
         with market_lock:
             market_snapshot = payload
-            market_snapshot_fetched_at = saved_at
-            age = max(0, int(time.time() - saved_at))
-            market_snapshot_error = "Restored local cache" if age <= MARKET_MAX_AGE_SECONDS else "Restored stale local cache"
+            market_snapshot_fetched_at = fetched_at
+            age = source_age if source_age is not None else MARKET_MAX_AGE_SECONDS + 1
+            market_snapshot_error = "Restored verified cache" if age <= MARKET_MAX_AGE_SECONDS else "Restored cache; age cannot be verified until network time is synchronized"
             market_snapshot_source = "data/market_snapshot_cache.json"
             market_last_result_state = "stale" if (payload.get("usd_stale") or payload.get("gold_stale") or age > MARKET_MAX_AGE_SECONDS) else "fresh"
         logger.info("Restored local market cache • age=%ss", age, extra={"category": "MARKET"})
@@ -1119,7 +1213,7 @@ def load_market_cache() -> bool:
             if not raw or len(raw) > 512:
                 raise ValueError("bundled ESP32 snapshot is empty or exceeds 512 bytes")
             payload = validate_market_snapshot(_decode_market_document(raw, str(candidate)))
-            fetched_at = time.time()
+            fetched_at = time.monotonic()
             with market_lock:
                 market_snapshot = payload
                 market_snapshot_fetched_at = fetched_at
@@ -1148,8 +1242,11 @@ def _market_source_label(source_url: str) -> str:
 
 def _market_source_age(payload: dict[str, Any]) -> int | None:
     try:
+        now_utc = trusted_utc_now()
+        if now_utc is None:
+            return None
         stamp = payload.get("source_timestamp") or payload.get("updated_at")
-        age = int((dt.datetime.now(dt.timezone.utc) - _parse_market_datetime(stamp)).total_seconds())
+        age = int((now_utc - _parse_market_datetime(stamp)).total_seconds())
         return max(0, age)
     except (ValueError, TypeError, OverflowError):
         return None
@@ -1161,7 +1258,7 @@ def refresh_market_snapshot_once() -> bool:
     global market_snapshot_source, market_last_attempt_at, market_consecutive_failures
     global market_last_result_state, market_source_checks
 
-    market_last_attempt_at = time.time()
+    market_last_attempt_at = time.monotonic()
     stale_candidates: list[tuple[int, dict[str, Any], str]] = []
     checks: list[dict[str, Any]] = []
     for source_url in MARKET_SOURCE_URLS:
@@ -1169,7 +1266,7 @@ def refresh_market_snapshot_once() -> bool:
         label = _market_source_label(source_url)
         try:
             is_api = "api.github.com/repos/" in source_url and "/contents/" in source_url
-            params = None if is_api else {"v": int(time.time())}
+            params = None if is_api else {"v": int(time.monotonic() * 1000)}
             with requests.get(
                 source_url, params=params, headers=_market_source_headers(source_url),
                 timeout=(MARKET_CONNECT_TIMEOUT, MARKET_HTTP_TIMEOUT), stream=True,
@@ -1194,7 +1291,7 @@ def refresh_market_snapshot_once() -> bool:
                 stale_candidates.append((age if age is not None else 10**12, payload, source_url))
                 continue
 
-            fetched_at = time.time()
+            fetched_at = time.monotonic()
             with market_lock:
                 market_snapshot = payload
                 market_snapshot_fetched_at = fetched_at
@@ -1225,7 +1322,7 @@ def refresh_market_snapshot_once() -> bool:
     if stale_candidates:
         # Prefer the source with the newest underlying timestamp, not the first mirror.
         _, payload, source_url = min(stale_candidates, key=lambda item: item[0])
-        fetched_at = time.time()
+        fetched_at = time.monotonic()
         with market_lock:
             market_snapshot = payload
             market_snapshot_fetched_at = fetched_at
@@ -1271,6 +1368,26 @@ def market_worker_loop() -> None:
 
 
 # ---------------------------- background workers ----------------------------
+def trusted_clock_worker_loop() -> None:
+    """Discipline system time from an HTTPS Date quorum every five minutes."""
+    while not worker_stop_event.is_set():
+        previous = TRUSTED_CLOCK.status()
+        synchronized = TRUSTED_CLOCK.synchronize()
+        current = TRUSTED_CLOCK.status()
+        if synchronized:
+            logger.info(
+                "Trusted time synchronized • sources=%s • RTT=%s ms",
+                ", ".join(current.get("sources") or []), current.get("round_trip_ms"),
+                extra={"category": "CLOCK"},
+            )
+        elif not previous.get("trusted"):
+            logger.warning(
+                "Trusted time unavailable • timestamped storage and GitHub publishing remain paused • %s",
+                (current.get("error") or "no quorum")[:180], extra={"category": "CLOCK"},
+            )
+        worker_stop_event.wait(TRUSTED_CLOCK.refresh_seconds)
+
+
 def sensor_worker_loop() -> None:
     """Poll hardware on a strict ten-second cadence, independent of GitHub."""
     next_tick = time.monotonic()
@@ -1342,93 +1459,130 @@ def sync_worker_loop() -> None:
 
 
 def integrity_audit_worker_loop() -> None:
-    """Run one full local/GitHub history reconciliation every 7 days.
+    """Run one complete local/repository integrity pass every trusted 7 days.
 
-    This is deliberately separate from the five-minute active-day publisher.
-    When GitHub credentials are configured, the weekly pass performs the full
-    two-way reconciliation so local-only historical days are published too.
-    Without credentials it still performs an offline local integrity audit.
+    Durable audit times come only from the HTTPS quorum clock. Waiting and retry
+    intervals use monotonic time so Windows clock edits cannot move the schedule.
     """
-    sync_status = github_sync_status()
-    last_audit_epoch = _utc_epoch(sync_status.get("last_full_audit_at"))
-    now_epoch = time.time()
-    if last_audit_epoch and last_audit_epoch > now_epoch + 300:
-        logger.warning(
-            "Ignoring future-dated full-audit marker; scheduling a fresh 7-day window",
-            extra={"category": "AUDIT"},
-        )
-        last_audit_epoch = None
-    next_audit_epoch = (
-        last_audit_epoch + FULL_AUDIT_INTERVAL
-        if last_audit_epoch else now_epoch + FULL_AUDIT_INTERVAL
-    )
-    with state_lock:
-        runtime["last_full_audit_at"] = sync_status.get("last_full_audit_at")
-        runtime["next_full_audit_at"] = dt.datetime.fromtimestamp(next_audit_epoch, IRAN_TZ).isoformat(timespec="seconds")
+    next_deadline_mono: float | None = None
+    last_logged_untrusted = False
 
     while not worker_stop_event.is_set():
-        remaining = next_audit_epoch - time.time()
+        if not TRUSTED_CLOCK.is_trusted():
+            if not last_logged_untrusted:
+                logger.warning("Weekly audit is waiting for trusted server time; no local-clock timestamp will be written", extra={"category": "CLOCK"})
+                last_logged_untrusted = True
+            worker_stop_event.wait(10.0)
+            continue
+
+        last_logged_untrusted = False
+        now_utc = trusted_utc_now()
+        if now_utc is None:
+            worker_stop_event.wait(10.0)
+            continue
+
+        if next_deadline_mono is None:
+            sync_status = github_sync_status()
+            last_audit_epoch = _utc_epoch(sync_status.get("last_full_audit_at"))
+            now_epoch = now_utc.timestamp()
+            if last_audit_epoch and last_audit_epoch > now_epoch + 300:
+                logger.warning("Ignoring future-dated audit marker; scheduling a fresh 7-day window", extra={"category": "AUDIT"})
+                last_audit_epoch = None
+            remaining = max(0.0, last_audit_epoch + FULL_AUDIT_INTERVAL - now_epoch) if last_audit_epoch else FULL_AUDIT_INTERVAL
+            next_deadline_mono = time.monotonic() + remaining
+            with state_lock:
+                runtime["last_full_audit_at"] = sync_status.get("last_full_audit_at")
+                runtime["next_full_audit_at"] = (now_utc + dt.timedelta(seconds=remaining)).astimezone(IRAN_TZ).isoformat(timespec="seconds")
+
+        remaining = next_deadline_mono - time.monotonic()
         if remaining > 0:
-            worker_stop_event.wait(min(remaining, 300.0))
+            worker_stop_event.wait(min(remaining, 60.0))
             continue
 
         started = time.monotonic()
-        if github_enabled():
-            logger.info(
-                "Weekly full-history reconciliation starting • local + GitHub • five-minute path remains active-day only",
-                extra={"category": "AUDIT"},
+        last_at = None
+        try:
+            repo_result = audit_repository_files(
+                BASE_DIR, GITHUB_USER, GITHUB_REPO, GITHUB_BRANCH,
+                token=GITHUB_TOKEN, session=github_session,
+                timeout=HTTP_TIMEOUT + 8, now_utc=now_utc,
             )
+            with state_lock:
+                runtime["last_repo_audit"] = repo_result
+            save_repo_audit_state(repo_result)
+            if repo_result.get("ok"):
+                logger.info(
+                    "Weekly project source audit passed • files=%s • local/repository tree matches",
+                    repo_result.get("matching_files", 0), extra={"category": "AUDIT"},
+                )
+            else:
+                logger.warning(
+                    "Weekly project source audit found drift • mismatch=%s • missing local=%s • local-only=%s",
+                    repo_result.get("mismatched_count", 0), repo_result.get("missing_local_count", 0),
+                    repo_result.get("local_only_count", 0), extra={"category": "AUDIT"},
+                )
+        except Exception as exc:
+            repo_result = {
+                "ok": False, "error": f"{type(exc).__name__}: {str(exc)[:240]}",
+                "checked_at": iso_now(), "repository": f"{GITHUB_USER}/{GITHUB_REPO}",
+                "branch": GITHUB_BRANCH, "read_only": True,
+            }
+            with state_lock:
+                runtime["last_repo_audit"] = repo_result
+            save_repo_audit_state(repo_result)
+            logger.warning("Weekly project source audit could not complete • %s", repo_result["error"], extra={"category": "AUDIT"})
+
+        if github_enabled():
+            logger.info("Weekly full-history reconciliation starting • local + GitHub", extra={"category": "AUDIT"})
             ok = publish_to_github_once(deep_audit=True)
             status_after = github_sync_status()
             last_at = status_after.get("last_full_audit_at")
             if ok:
-                next_audit_epoch = time.time() + FULL_AUDIT_INTERVAL
+                retry_seconds = FULL_AUDIT_INTERVAL
                 logger.info(
-                    "Weekly full-history reconciliation passed • local/remote files=%s • duration=%.2fs • next=7d",
-                    status_after.get("local_files", 0), time.monotonic() - started,
-                    extra={"category": "AUDIT"},
+                    "Weekly full-history reconciliation passed • files=%s • duration=%.2fs • next=7d",
+                    status_after.get("local_files", status_after.get("remote_files", 0)),
+                    time.monotonic() - started, extra={"category": "AUDIT"},
                 )
             else:
-                # If an ordinary sync already owned the lock, the deep pass did
-                # not start; retry once it has had time to finish. If a deep pass
-                # actually ran and failed, keep the seven-day cadence rather
-                # than turning failure handling into repeated full scans.
                 with state_lock:
                     sync_busy = bool(runtime.get("sync_in_progress"))
                 retry_seconds = 300 if sync_busy else FULL_AUDIT_INTERVAL
-                next_audit_epoch = time.time() + retry_seconds
-                logger.error(
-                    "Weekly full-history reconciliation failed • next full attempt in %ss • previous successful audit marker retained",
-                    retry_seconds, extra={"category": "AUDIT"},
-                )
+                logger.error("Weekly full-history reconciliation failed • retry in %ss", retry_seconds, extra={"category": "AUDIT"})
         else:
-            # Keep local integrity checks useful on machines with no GitHub
-            # credentials. The GitHub repository's own weekly Action remains
-            # responsible for its online copy.
             result = github_sync_engine().audit_local_store()
             last_at = result.get("last_full_audit_at")
+            retry_seconds = FULL_AUDIT_INTERVAL
             if result.get("ok"):
-                next_audit_epoch = time.time() + FULL_AUDIT_INTERVAL
                 logger.info(
-                    "Weekly local-only integrity audit passed • checked=%s • duration=%.2fs • next=7d",
-                    result.get("files_checked", 0), result.get("duration_seconds", 0),
-                    extra={"category": "AUDIT"},
+                    "Weekly local data integrity audit passed • checked=%s • duration=%.2fs • next=7d",
+                    result.get("files_checked", 0), result.get("duration_seconds", 0), extra={"category": "AUDIT"},
                 )
             else:
-                next_audit_epoch = time.time() + FULL_AUDIT_INTERVAL
                 logger.warning(
-                    "Weekly local-only integrity audit found issues • checked=%s • invalid=%s • next scheduled pass=7d",
-                    result.get("files_checked", 0), len(result.get("invalid_files") or {}),
-                    extra={"category": "AUDIT"},
+                    "Weekly local data integrity audit found %s issue(s) • checked=%s • next=7d",
+                    len(result.get("invalid_files") or {}), result.get("files_checked", 0), extra={"category": "AUDIT"},
                 )
 
+        # A failed pass is not allowed to be repeated continuously. It is
+        # recorded as an attempted audit and retried on the next safe window.
+        next_deadline_mono = time.monotonic() + retry_seconds
+        current_utc = trusted_utc_now()
         with state_lock:
             runtime["last_full_audit_at"] = last_at or runtime.get("last_full_audit_at")
-            runtime["next_full_audit_at"] = dt.datetime.fromtimestamp(next_audit_epoch, IRAN_TZ).isoformat(timespec="seconds")
+            runtime["next_full_audit_at"] = (
+                (current_utc + dt.timedelta(seconds=retry_seconds)).astimezone(IRAN_TZ).isoformat(timespec="seconds")
+                if current_utc else None
+            )
 
 
 def start_worker() -> None:
-    global worker_started, sync_worker_started, integrity_audit_worker_started, market_worker_started
+    global worker_started, sync_worker_started, integrity_audit_worker_started, market_worker_started, clock_worker_started
+    runtime["last_repo_audit"] = load_repo_audit_state()
+    if not clock_worker_started:
+        clock_worker_started = True
+        threading.Thread(target=trusted_clock_worker_loop, name="pysmarthome-trusted-clock", daemon=True).start()
+        logger.info("Trusted network clock worker started • HTTPS quorum refresh=%ss", TRUSTED_CLOCK.refresh_seconds, extra={"category": "CLOCK"})
     if not worker_started:
         worker_started = True
         threading.Thread(target=sensor_worker_loop, name="pysmarthome-sensors", daemon=True).start()
@@ -1629,7 +1783,7 @@ def api_market():
     response = jsonify(snapshot)
     response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
     response.headers["X-Market-Source-Age"] = str(source_age if source_age is not None else -1)
-    response.headers["X-Market-Proxy-Age"] = str(max(0, int(time.time() - fetched_at)))
+    response.headers["X-Market-Proxy-Age"] = str(max(0, int(time.monotonic() - fetched_at)))
     return response
 
 
@@ -1637,15 +1791,17 @@ def api_market():
 def api_health():
     with market_lock:
         market_ready = market_snapshot is not None
-        market_age = max(0, int(time.time() - market_snapshot_fetched_at)) if market_snapshot_fetched_at else None
+        market_age = max(0, int(time.monotonic() - market_snapshot_fetched_at)) if market_snapshot_fetched_at else None
         market_error = market_snapshot_error
         market_source = market_snapshot_source
     return jsonify({
         "ok": True,
         "service": "PySmartHome-PC",
-        "version": "4.9.0",
+        "version": "5.0.0",
         "schema_version": 6,
         "time": iso_now(),
+        "server_time_utc": TRUSTED_CLOCK.status().get("server_time_utc"),
+        "clock": TRUSTED_CLOCK.status(),
         "timezone": "Asia/Tehran",
         "github_sync_enabled": github_enabled(),
         "github_sync": github_sync_status(),
@@ -1688,14 +1844,17 @@ def api_diagnostics():
         with market_lock:
             market_copy = dict(market_snapshot) if market_snapshot is not None else None
             market_ready = market_copy is not None
-            market_age = max(0, int(time.time() - market_snapshot_fetched_at)) if market_snapshot_fetched_at else None
+            market_age = max(0, int(time.monotonic() - market_snapshot_fetched_at)) if market_snapshot_fetched_at else None
             market_error = market_snapshot_error
             market_source = market_snapshot_source
             market_state = market_last_result_state
             source_checks_copy = [dict(row) for row in market_source_checks]
         market_source_timestamp = (market_copy or {}).get("source_timestamp") or (market_copy or {}).get("updated_at")
         try:
-            market_source_age = int((dt.datetime.now(dt.timezone.utc) - _parse_market_datetime(market_source_timestamp)).total_seconds())
+            trusted_now = trusted_utc_now()
+            if trusted_now is None:
+                raise ValueError("trusted clock unavailable")
+            market_source_age = int((trusted_now - _parse_market_datetime(market_source_timestamp)).total_seconds())
             market_source_stale = market_source_age < -60 or market_source_age > MARKET_MAX_SOURCE_AGE_SECONDS
             market_source_age = max(0, market_source_age)
         except (ValueError, TypeError, OverflowError):
@@ -1706,9 +1865,11 @@ def api_diagnostics():
             sensor_health = {
                 board: {
                     "name": BOARDS[board]["name"],
-                    "online": bool(sensor.get("last_seen_epoch") and (time.time() - float(sensor["last_seen_epoch"])) <= NODE_TIMEOUT),
+                    "online": bool(sensor.get("last_seen_monotonic") and (time.monotonic() - float(sensor["last_seen_monotonic"])) <= NODE_TIMEOUT),
                     "temperature": sensor.get("temperature"), "humidity": sensor.get("humidity"),
                     "last_success": sensor.get("last_success"), "last_error": sensor.get("last_error"),
+                    "last_archive_error": sensor.get("last_archive_error"),
+                    "last_sample_archived": sensor.get("last_sample_archived", False),
                     "latency_ms": sensor.get("latency_ms"), "samples": sensor.get("samples", 0),
                     "consecutive_failures": sensor.get("consecutive_failures", 0),
                 }
@@ -1716,9 +1877,9 @@ def api_diagnostics():
             }
             device_health = {board: dict(item) for board, item in market_device_health.items()}
         return jsonify({
-            "version": "4.9.0",
+            "version": "5.0.0",
             "generated_at": iso_now(),
-            "uptime_seconds": max(0, int(time.time() - runtime["started_at"])),
+            "uptime_seconds": max(0, int(time.monotonic() - runtime["started_at_monotonic"])),
             "poll_cycles": runtime["poll_cycles"],
             "last_poll": runtime["last_poll"],
             "last_publish": runtime["last_publish"],
@@ -1750,8 +1911,7 @@ def api_diagnostics():
             "market_max_source_age_seconds": MARKET_MAX_SOURCE_AGE_SECONDS,
             "market_consecutive_failures": market_consecutive_failures,
             "market_last_attempt_at": (
-                dt.datetime.fromtimestamp(market_last_attempt_at, IRAN_TZ).isoformat()
-                if market_last_attempt_at else None
+                iso_from_monotonic(market_last_attempt_at) if market_last_attempt_at else None
             ),
             "market_cache_persisted": MARKET_CACHE_FILE.is_file(),
             "market_sensor_requests": runtime.get("market_sensor_requests", 0),
@@ -1763,11 +1923,10 @@ def api_diagnostics():
             "market_sensor_last_client": runtime.get("market_sensor_last_client"),
             "market_refresh_seconds": MARKET_REFRESH_SECONDS,
             "market_last_attempt_at": (
-                dt.datetime.fromtimestamp(market_last_attempt_at, IRAN_TZ).isoformat()
-                if market_last_attempt_at else None
+                iso_from_monotonic(market_last_attempt_at) if market_last_attempt_at else None
             ),
             "market_next_refresh_in_seconds": max(
-                0, MARKET_REFRESH_SECONDS - int(time.time() - market_last_attempt_at)
+                0, MARKET_REFRESH_SECONDS - int(time.monotonic() - market_last_attempt_at)
             ) if market_last_attempt_at else 0,
             "market_max_age_seconds": MARKET_MAX_AGE_SECONDS,
             "market_lan_access_enabled": HOST in {"0.0.0.0", "::"},
@@ -1778,12 +1937,14 @@ def api_diagnostics():
             "full_audit_interval_seconds": FULL_AUDIT_INTERVAL,
             "last_full_audit_at": sync_status.get("last_full_audit_at"),
             "next_full_audit_at": runtime.get("next_full_audit_at"),
+            "last_repo_audit": runtime.get("last_repo_audit"),
             "sync_in_progress": runtime.get("sync_in_progress", False),
             "sync_started_at": runtime.get("sync_started_at"),
             "last_sync_duration_seconds": runtime.get("last_sync_duration_seconds"),
             "last_sync_result": runtime.get("last_sync_result"),
             "node_timeout_seconds": NODE_TIMEOUT,
             "github_sync_enabled": github_enabled(),
+            "clock": TRUSTED_CLOCK.status(),
             "github_sync": sync_status,
             "sync_manifest_present": SYNC_MANIFEST_FILE.is_file(),
             "data_file_count": data_file_count,
@@ -1807,17 +1968,21 @@ def api_logs():
 @app.get("/api/dashboard")
 def api_dashboard():
     with state_lock:
-        now_ts = time.time()
+        now_mono = time.monotonic()
         return jsonify({
             "time": iso_now(),
+            "server_time_utc": TRUSTED_CLOCK.status().get("server_time_utc"),
+            "clock": TRUSTED_CLOCK.status(),
             "timezone": "Asia/Tehran",
             "nodes": {
                 board: {
                     "name": cfg["name"],
-                    "online": (now_ts - float(sensors[board]["last_seen_epoch"])) <= NODE_TIMEOUT,
+                    "online": (sensors[board]["last_seen_monotonic"] > 0 and (now_mono - float(sensors[board]["last_seen_monotonic"])) <= NODE_TIMEOUT),
                     "temperature": sensors[board]["temperature"],
                     "humidity": sensors[board]["humidity"],
                     "last_seen": sensors[board]["last_success"],
+                    "last_sample_archived": sensors[board].get("last_sample_archived", False),
+                    "last_archive_error": sensors[board].get("last_archive_error"),
                     "last_error": sensors[board]["last_error"],
                     "latency_ms": sensors[board]["latency_ms"],
                     "samples": sensors[board]["samples"],
@@ -1826,7 +1991,7 @@ def api_dashboard():
                 for board, cfg in BOARDS.items()
             },
             "server": {
-                "uptime_seconds": max(0, int(now_ts - runtime["started_at"])),
+                "uptime_seconds": max(0, int(now_mono - runtime["started_at_monotonic"])),
                 "last_poll": runtime["last_poll"],
                 "last_publish": runtime["last_publish"],
                 "publish_ok": runtime["last_publish_ok"],
@@ -1856,7 +2021,10 @@ def api_dashboard():
 def api_data():
     board = request.args.get("board", "esp32_1")
     range_name = request.args.get("range", "daily")
-    date_value = request.args.get("date", today().isoformat())
+    requested_date = request.args.get("date")
+    if not requested_date and not TRUSTED_CLOCK.is_trusted():
+        return jsonify({"error": "trusted server time is unavailable; an explicit date is required"}), 503
+    date_value = requested_date or today().isoformat()
     if board not in BOARDS:
         return jsonify({"error": "invalid board"}), 400
     if not valid_date(date_value):
@@ -1888,6 +2056,8 @@ def api_outage():
 
 @app.post("/api/outage/update")
 def api_outage_update():
+    if not TRUSTED_CLOCK.is_trusted():
+        return jsonify({"error": "trusted server time is unavailable; schedule updates are temporarily disabled"}), 503
     if not mutation_is_authorized():
         return jsonify({"error": "remote write access is locked; configure PYSMART_HOME_ADMIN_KEY and send X-Admin-Key"}), 403
     payload = request.get_json(silent=True) or {}
@@ -1904,11 +2074,16 @@ def api_outage_update():
 
 @app.get("/api/datetime")
 def api_datetime():
-    now = iran_now()
+    now = TRUSTED_CLOCK.now_iran() if TRUSTED_CLOCK.is_trusted() else None
+    if now is None:
+        return jsonify({"error": "trusted network time is not verified", "clock": TRUSTED_CLOCK.status()}), 503
+    now = now.replace(microsecond=0)
     return jsonify({
         "timezone": "Asia/Tehran",
         "iso": now.isoformat(),
         "gregorian": now.strftime("%Y-%m-%d %H:%M:%S"),
+        "trusted": True,
+        "clock": TRUSTED_CLOCK.status(),
         "shamsi": None,  # frontend uses Intl Persian calendar with Latin digits
     })
 
@@ -1946,6 +2121,7 @@ def api_files():
                 "name": path.name,
                 "size_bytes": stat.st_size,
                 "modified_at": dt.datetime.fromtimestamp(stat.st_mtime, IRAN_TZ).isoformat(timespec="seconds"),
+                "modified_at_source": "filesystem metadata (display-only; not used for validation)",
                 "kind": "csv" if path.suffix.lower() == ".csv" else "json",
                 "deletable": is_sensor_csv_name(path.name),
             })
@@ -1984,6 +2160,13 @@ def api_upload():
     valid, reason = validate_sensor_csv(raw)
     if not valid:
         return jsonify({"error": reason}), 400
+    now_utc = trusted_utc_now()
+    if now_utc is None:
+        return jsonify({"error": "trusted network time is unavailable; timestamped CSV uploads are paused"}), 503
+    try:
+        validate_managed_file(filename, raw, now_utc=now_utc)
+    except ValueError as exc:
+        return jsonify({"error": f"CSV timestamp validation failed: {exc}"}), 400
     destination = DATA_DIR / filename
     overwrite = request.form.get("overwrite", "false").lower() in {"1", "true", "yes", "on"}
     temp_name = None

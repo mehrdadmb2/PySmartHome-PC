@@ -1,3 +1,24 @@
+## 5.0.0 - 2026-12-23
+
+### Sensor correctness and failure isolation
+- Keep current API readings authoritative for the room's large live temperature/humidity cards; CSV history is now used only for chart and historical statistics.
+- Enforce each board's firmware `node` identity (`esp32_hub` / `esp32_s3`) and reject invalid or older-than-30-second `sensor_age_ms` samples before state updates or archival.
+- Separate live sensor health from data archival health. Disk/CSV errors no longer discard a valid live reading or mark a reachable sensor offline; the UI surfaces an explicit not-archived state and the storage error.
+
+### Trusted time and integrity
+- Add a multi-source HTTPS Date quorum clock (minimum two agreeing sources), anchored to monotonic time and refreshed every five minutes. Timestamped CSV writes, status publishing, market freshness checks, and weekly audits pause when the clock is not trusted.
+- Preserve monotonic UTC across resynchronization so an upstream Date header correction cannot move an established clock backwards. A verified anchor enters a bounded 24-hour holdover during network outages.
+- Validate managed CSV file dates and current-day sample times against injected trusted UTC. Future-dated files are rejected and identified by the integrity checks.
+- Add a weekly read-only source-tree audit against GitHub's recursive tree API. It reports path/hash drift but never automatically replaces local source files; credentials and runtime data are excluded.
+
+### UI and release safety
+- Keep the framework-free JavaScript/CSS architecture and introduce React Bits-inspired aurora motion, pointer spotlight, richer glass surfaces, responsive state chips, accessible focus and reduced-motion support.
+- Keep live values, historical analytics, timestamp trust, and archive state visually distinct. Public static Pages explicitly marks its browser clock as unverified because it cannot query the private home server.
+- Exclude local runtime data, secrets, logs, caches and temporary artifacts from the upgrade archive. Add Persian 5.0.0 migration instructions.
+
+### Validation
+- Add regression tests for HTTPS time quorum, holdover expiry, backward-clock protection, source-tree drift reporting, future-dated telemetry, board identity, stale firmware samples, and live readings during storage/time faults.
+
 ## 4.9.0 - 2026-12-19
 
 - Simplified routine server logging. Startup details remain available at launch; the live stream now prioritizes sensor readings, one concise GitHub sync result, market values, and per-board price delivery. Routine sync internals and long traceback noise are removed from the live console.

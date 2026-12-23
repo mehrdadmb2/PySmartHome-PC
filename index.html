@@ -17,7 +17,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Vazirmatn:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=4.9.0">
+  <link rel="stylesheet" href="style.css?v=5.0.0">
 </head>
 <body>
   <div class="app-shell" id="app-shell">
@@ -72,6 +72,7 @@
       <div class="clock-block">
         <strong id="iran-clock">--:--:--</strong>
         <span id="iran-date">----</span>
+        <span class="clock-source" id="clock-source" data-state="unverified">CLOCK VERIFYING</span>
       </div>
       <label class="theme-picker-label" for="theme-select"><span class="sr-only">Color theme</span>
         <select class="theme-select" id="theme-select" title="Choose a color theme" aria-label="Choose a color theme">
@@ -343,7 +344,7 @@
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@2.2.0/dist/chartjs-plugin-zoom.min.js"></script>
   <script src="bg.js" defer></script>
-  <script src="app.js?v=4.9.0" defer></script>
+  <script src="app.js?v=5.0.0" defer></script>
   <script src="analytics-loader.js" defer></script>
 </body>
 </html>

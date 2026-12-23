@@ -129,3 +129,16 @@ def test_status_snapshot_rejects_future_publish_attempt_marker():
     }).encode()
     with pytest.raises(ValueError, match="publish_attempt_at is in the future"):
         validate_json_data("status.json", raw)
+
+
+def test_managed_sensor_file_rejects_future_dates_using_injected_trusted_time():
+    import datetime as dt
+    import pytest
+    from sync_core import validate_managed_file
+
+    now = dt.datetime(2026, 12, 23, 8, 0, tzinfo=dt.timezone.utc)
+    valid_csv = b"time,temperature,humidity\n12:00:00,23.5,45.0\n"
+    with pytest.raises(ValueError, match="future-dated"):
+        validate_managed_file("esp32_s3_2026-12-24.csv", valid_csv, now_utc=now)
+    with pytest.raises(ValueError, match="ahead of trusted server time"):
+        validate_managed_file("esp32_s3_2026-12-23.csv", valid_csv, now_utc=now)

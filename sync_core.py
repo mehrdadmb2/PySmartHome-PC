@@ -140,7 +140,7 @@ def _valid_iso_timestamp(value: Any) -> bool:
         return False
 
 
-def validate_json_data(name: str, raw: bytes) -> dict[str, Any]:
+def validate_json_data(name: str, raw: bytes, now_utc: dt.datetime | None = None) -> dict[str, Any]:
     try:
         payload = json.loads(raw.decode("utf-8-sig"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -158,7 +158,10 @@ def validate_json_data(name: str, raw: bytes) -> dict[str, Any]:
             stamp = dt.datetime.fromisoformat(str(payload["generated_at"]).replace("Z", "+00:00"))
             if stamp.tzinfo is None:
                 stamp = stamp.replace(tzinfo=dt.timezone.utc)
-            if stamp.astimezone(dt.timezone.utc) > dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=1):
+            reference_now = now_utc or dt.datetime.now(dt.timezone.utc)
+            if reference_now.tzinfo is None:
+                reference_now = reference_now.replace(tzinfo=dt.timezone.utc)
+            if stamp.astimezone(dt.timezone.utc) > reference_now.astimezone(dt.timezone.utc) + dt.timedelta(minutes=1):
                 raise ValueError("status.json generated_at is in the future; refusing to trust stale/clock-skewed snapshot")
         if "nodes" in payload and not isinstance(payload.get("nodes"), dict):
             raise ValueError("status.json nodes must be an object")
@@ -172,7 +175,10 @@ def validate_json_data(name: str, raw: bytes) -> dict[str, Any]:
                 marker = dt.datetime.fromisoformat(str(publish_marker).replace("Z", "+00:00"))
                 if marker.tzinfo is None:
                     marker = marker.replace(tzinfo=dt.timezone.utc)
-                if marker.astimezone(dt.timezone.utc) > dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=1):
+                reference_now = now_utc or dt.datetime.now(dt.timezone.utc)
+                if reference_now.tzinfo is None:
+                    reference_now = reference_now.replace(tzinfo=dt.timezone.utc)
+                if marker.astimezone(dt.timezone.utc) > reference_now.astimezone(dt.timezone.utc) + dt.timedelta(minutes=1):
                     raise ValueError("status.json publish_attempt_at is in the future; refusing to trust clock-skewed snapshot")
         return payload
 
@@ -203,9 +209,9 @@ def validate_json_data(name: str, raw: bytes) -> dict[str, Any]:
     raise ValueError(f"unsupported managed JSON file: {name}")
 
 
-def merge_json_data(name: str, local_raw: bytes, remote_raw: bytes) -> bytes:
-    local = validate_json_data(name, local_raw)
-    remote = validate_json_data(name, remote_raw)
+def merge_json_data(name: str, local_raw: bytes, remote_raw: bytes, now_utc: dt.datetime | None = None) -> bytes:
+    local = validate_json_data(name, local_raw, now_utc=now_utc)
+    remote = validate_json_data(name, remote_raw, now_utc=now_utc)
     if name == "status.json":
         local_stamp = local.get("generated_at", "")
         remote_stamp = remote.get("generated_at", "")
@@ -219,12 +225,43 @@ def merge_json_data(name: str, local_raw: bytes, remote_raw: bytes) -> bytes:
     return (json.dumps(dict(sorted(merged.items())), ensure_ascii=False, indent=2) + "\n").encode("utf-8")
 
 
-def validate_managed_file(name: str, raw: bytes) -> dict[str, Any]:
+def validate_sensor_filename_date(name: str, now_utc: dt.datetime) -> dt.date:
+    """Validate the calendar date encoded in a sensor CSV name using trusted UTC."""
+    match = SENSOR_NAME_RE.fullmatch(name or "")
+    if not match:
+        raise ValueError(f"unsupported sensor CSV filename: {name}")
+    if now_utc.tzinfo is None:
+        now_utc = now_utc.replace(tzinfo=dt.timezone.utc)
+    iran_tz = dt.timezone(dt.timedelta(hours=3, minutes=30), "Asia/Tehran")
+    iran_now = now_utc.astimezone(iran_tz)
+    file_date = dt.date.fromisoformat(match.group(2))
+    if file_date > iran_now.date():
+        raise ValueError(f"{name} is future-dated relative to trusted server time")
+    return file_date
+
+
+def validate_managed_file(
+    name: str,
+    raw: bytes,
+    now_utc: dt.datetime | None = None,
+    future_tolerance_seconds: int = 120,
+) -> dict[str, Any]:
     if is_sensor_csv_name(name):
         rows = parse_sensor_csv(raw)
+        if now_utc is not None:
+            if now_utc.tzinfo is None:
+                now_utc = now_utc.replace(tzinfo=dt.timezone.utc)
+            iran_tz = dt.timezone(dt.timedelta(hours=3, minutes=30), "Asia/Tehran")
+            iran_now = now_utc.astimezone(iran_tz)
+            file_date = validate_sensor_filename_date(name, now_utc)
+            if file_date == iran_now.date():
+                latest = max(dt.time.fromisoformat(row["time"]) for row in rows)
+                latest_dt = dt.datetime.combine(file_date, latest, tzinfo=iran_tz)
+                if latest_dt > iran_now + dt.timedelta(seconds=max(0, future_tolerance_seconds)):
+                    raise ValueError(f"{name} contains a sample timestamp ahead of trusted server time")
         return {"rows": len(rows)}
     if name in {"status.json", "outage_schedule.json"}:
-        payload = validate_json_data(name, raw)
+        payload = validate_json_data(name, raw, now_utc=now_utc)
         return {"rows": len(payload)}
     raise ValueError(f"unsupported managed file: {name}")
 
@@ -232,6 +269,7 @@ def validate_managed_file(name: str, raw: bytes) -> dict[str, Any]:
 def build_manifest(
     files: dict[str, bytes],
     cached_manifest: dict[str, Any] | None = None,
+    now_utc: dt.datetime | None = None,
 ) -> dict[str, Any]:
     """Build a manifest, reusing row counts only for exact validated hashes.
 
@@ -258,7 +296,7 @@ def build_manifest(
             and cached_rows >= 0
             and b"\x00" not in raw
         )
-        details = {"rows": cached_rows} if cache_is_valid else validate_managed_file(name, raw)
+        details = {"rows": cached_rows} if cache_is_valid else validate_managed_file(name, raw, now_utc=now_utc)
         entries[name] = {
             "sha256": sha256,
             "git_blob_sha": git_blob_sha(raw),
@@ -267,7 +305,7 @@ def build_manifest(
         }
     return {
         "schema_version": 1,
-        "generated_at": dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+        "generated_at": (now_utc or dt.datetime.now(dt.timezone.utc)).astimezone(dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
         "file_count": len(entries),
         "files": entries,
     }

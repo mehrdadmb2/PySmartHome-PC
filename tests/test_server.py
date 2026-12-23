@@ -1,10 +1,43 @@
 from __future__ import annotations
 
+import datetime as dt
 import io
 
 import pytest
 
 import server
+
+
+class TestTrustedClock:
+    refresh_seconds = 300
+
+    def is_trusted(self):
+        return True
+
+    def now_utc(self):
+        return dt.datetime.now(dt.timezone.utc)
+
+    def now_iran(self):
+        return self.now_utc().astimezone(server.IRAN_TZ)
+
+    def status(self):
+        return {
+            "trusted": True,
+            "state": "synchronized",
+            "server_time_utc": self.now_utc().replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+            "sources": ["test-a", "test-b"],
+            "sync_count": 1,
+            "seconds_since_sync": 0,
+            "last_error": None,
+        }
+
+    def synchronize(self):
+        return True
+
+
+@pytest.fixture(autouse=True)
+def trusted_clock(monkeypatch):
+    monkeypatch.setattr(server, "TRUSTED_CLOCK", TestTrustedClock())
 
 
 @pytest.fixture()
@@ -20,12 +53,23 @@ def test_health_has_version_and_timezone(client):
     data = response.get_json()
     assert data["ok"] is True
     assert data["timezone"] == "Asia/Tehran"
-    assert data["version"] == "4.9.0"
+    assert data["version"] == "5.0.0"
 
 
 def test_sensor_payload_accepts_supported_firmware_keys():
     assert server.normalize_sensor_payload({"temp": 23.4, "humidity": 41}) == (23.4, 41.0)
     assert server.normalize_sensor_payload({"temperature": 22, "humidity": 50}) == (22.0, 50.0)
+
+
+def test_sensor_payload_enforces_room_identity_and_firmware_sample_age():
+    valid = {"node": "esp32_s3", "temp": 23.4, "humidity": 41, "sensor_age_ms": 1200}
+    assert server.normalize_sensor_payload(valid, expected_node="esp32_s3") == (23.4, 41.0)
+    with pytest.raises(ValueError, match="wrong sensor node identity"):
+        server.normalize_sensor_payload(valid, expected_node="esp32_hub")
+    with pytest.raises(ValueError, match="stale"):
+        server.normalize_sensor_payload({**valid, "sensor_age_ms": 30_001}, expected_node="esp32_s3")
+    with pytest.raises(ValueError, match="invalid age"):
+        server.normalize_sensor_payload({**valid, "sensor_age_ms": -1}, expected_node="esp32_s3")
 
 
 @pytest.mark.parametrize("payload", [
@@ -38,6 +82,62 @@ def test_sensor_payload_accepts_supported_firmware_keys():
 def test_sensor_payload_rejects_invalid_readings(payload):
     with pytest.raises((ValueError, TypeError)):
         server.normalize_sensor_payload(payload)
+
+
+def test_poll_keeps_live_reading_when_csv_archival_fails(monkeypatch):
+    class Response:
+        def raise_for_status(self):
+            pass
+        def json(self):
+            return {"node": "esp32_s3", "temp": 26.4, "humidity": 48.2, "sensor_age_ms": 700}
+
+    monkeypatch.setattr(server.sensor_sessions["esp32_s3"], "get", lambda *args, **kwargs: Response())
+    monkeypatch.setattr(server, "append_sample", lambda *args, **kwargs: (_ for _ in ()).throw(OSError("disk full")))
+    monkeypatch.setitem(server.sensors, "esp32_s3", {
+        "temperature": None, "humidity": None, "last_seen_monotonic": 0.0,
+        "last_success": None, "last_sample_archived": False, "last_archive_error": None,
+        "last_error": None, "latency_ms": None, "samples": 0, "consecutive_failures": 0,
+    })
+
+    server.poll_board("esp32_s3")
+    node = server.sensors["esp32_s3"]
+    assert node["temperature"] == 26.4
+    assert node["humidity"] == 48.2
+    assert node["last_seen_monotonic"] > 0
+    assert node["last_sample_archived"] is False
+    assert "disk full" in node["last_archive_error"]
+    assert node["last_error"] is None
+
+
+def test_poll_shows_live_data_but_does_not_archive_without_trusted_time(monkeypatch):
+    class Response:
+        def raise_for_status(self):
+            pass
+        def json(self):
+            return {"node": "esp32_hub", "temp": 24.1, "humidity": 43.0, "sensor_age_ms": 500}
+
+    class UntrustedClock:
+        def is_trusted(self):
+            return False
+        def now_iran(self):
+            return None
+
+    monkeypatch.setattr(server, "TRUSTED_CLOCK", UntrustedClock())
+    monkeypatch.setattr(server.sensor_sessions["esp32_1"], "get", lambda *args, **kwargs: Response())
+    monkeypatch.setitem(server.sensors, "esp32_1", {
+        "temperature": None, "humidity": None, "last_seen_monotonic": 0.0,
+        "last_success": None, "last_sample_archived": False, "last_archive_error": None,
+        "last_error": None, "latency_ms": None, "samples": 0, "consecutive_failures": 0,
+    })
+    monkeypatch.setattr(server, "append_sample", lambda *args, **kwargs: pytest.fail("must not write without trusted time"))
+
+    server.poll_board("esp32_1")
+    node = server.sensors["esp32_1"]
+    assert node["temperature"] == 24.1
+    assert node["humidity"] == 43.0
+    assert node["last_sample_archived"] is False
+    assert node["last_success"] is None
+    assert "trusted network time" in node["last_archive_error"].lower()
 
 
 def test_outage_cycle_uses_valid_slots_and_skips_friday():
@@ -64,6 +164,30 @@ def test_upload_valid_sensor_csv_and_download_it(client):
     download = client.get("/api/download?name=esp32_1_2026-10-20.csv")
     assert download.status_code == 200
     assert b"23.5" in download.data
+
+
+def test_upload_rejects_future_dated_sensor_csv(client):
+    csv_bytes = b"time,temperature,humidity\n12:00:00,23.5,45.0\n"
+    response = client.post(
+        "/api/upload",
+        data={"file": (io.BytesIO(csv_bytes), "esp32_s3_2026-12-24.csv")},
+        content_type="multipart/form-data",
+    )
+    assert response.status_code == 400
+    assert "future-dated" in response.get_json()["error"]
+
+
+def test_data_and_datetime_routes_refuse_untrusted_implicit_time(client, monkeypatch):
+    class UntrustedClock:
+        def is_trusted(self): return False
+        def now_iran(self): return None
+        def status(self): return {"trusted": False, "state": "unavailable"}
+
+    monkeypatch.setattr(server, "TRUSTED_CLOCK", UntrustedClock())
+    assert client.get("/api/data?board=esp32_s3").status_code == 503
+    assert client.get("/api/datetime").status_code == 503
+    # An explicitly requested historical day remains readable while offline.
+    assert client.get("/api/data?board=esp32_s3&date=2026-12-22").status_code == 200
 
 
 def test_upload_rejects_unsafe_filename_and_bad_csv(client):
@@ -224,7 +348,7 @@ def test_market_endpoint_serves_compact_cached_payload(client, monkeypatch):
         "gold_stale": False,
     }
     monkeypatch.setattr(server, "market_snapshot", payload)
-    monkeypatch.setattr(server, "market_snapshot_fetched_at", server.time.time())
+    monkeypatch.setattr(server, "market_snapshot_fetched_at", server.time.monotonic())
     response = client.get("/api/market")
     assert response.status_code == 200
     assert response.get_json() == payload
@@ -244,7 +368,7 @@ def test_market_endpoint_marks_old_source_as_stale(client, monkeypatch):
         "gold_stale": False,
     }
     monkeypatch.setattr(server, "market_snapshot", payload)
-    monkeypatch.setattr(server, "market_snapshot_fetched_at", server.time.time())
+    monkeypatch.setattr(server, "market_snapshot_fetched_at", server.time.monotonic())
     response = client.get("/api/market")
     assert response.status_code == 200
     result = response.get_json()
@@ -341,8 +465,8 @@ def test_market_endpoint_records_individual_board_stale_price_delivery(client, m
         "usd_stale": True, "gold_stale": True,
     }
     monkeypatch.setattr(server, "market_snapshot", payload)
-    monkeypatch.setattr(server, "market_snapshot_fetched_at", server.time.time())
-    response = client.get("/api/market", headers={"User-Agent": "PySmartHome-PC/4.9.0 ESP32-market-client"}, environ_base={"REMOTE_ADDR": board_ip})
+    monkeypatch.setattr(server, "market_snapshot_fetched_at", server.time.monotonic())
+    response = client.get("/api/market", headers={"User-Agent": "PySmartHome-PC/5.0.0 ESP32-market-client"}, environ_base={"REMOTE_ADDR": board_ip})
     assert response.status_code == 200
     assert response.get_json()["usd_toman"] == 291_993
     assert server.market_device_health[board]["last_state"] == "stale"
@@ -440,8 +564,8 @@ def test_esp32_market_fetch_is_recorded_in_server_log(client, monkeypatch):
         "gold_stale": False,
     }
     monkeypatch.setattr(server, "market_snapshot", payload)
-    monkeypatch.setattr(server, "market_snapshot_fetched_at", server.time.time())
-    response = client.get("/api/market", headers={"User-Agent": "PySmartHome-PC/4.9.0 ESP32-market-client"})
+    monkeypatch.setattr(server, "market_snapshot_fetched_at", server.time.monotonic())
+    response = client.get("/api/market", headers={"User-Agent": "PySmartHome-PC/5.0.0 ESP32-market-client"})
     assert response.status_code == 200
     logs = client.get("/api/logs?after=0&limit=1000").get_json()["logs"]
     assert any(row["category"] == "MARKET" and "received fresh prices" in row["message"] for row in logs)
@@ -470,9 +594,9 @@ def test_market_endpoint_logs_sensor_fetch_success(client, monkeypatch):
         "gold_stale": False,
     }
     monkeypatch.setattr(server, "market_snapshot", payload)
-    monkeypatch.setattr(server, "market_snapshot_fetched_at", server.time.time())
+    monkeypatch.setattr(server, "market_snapshot_fetched_at", server.time.monotonic())
     before = server.log_buffer.snapshot()["latest_id"]
-    response = client.get("/api/market", headers={"User-Agent": "PySmartHome-PC/4.9.0 ESP32-market-client"})
+    response = client.get("/api/market", headers={"User-Agent": "PySmartHome-PC/5.0.0 ESP32-market-client"})
     assert response.status_code == 200
     assert server.runtime["market_sensor_requests"] >= 1
     assert server.runtime["market_sensor_successes"] >= 1
@@ -484,7 +608,7 @@ def test_market_endpoint_logs_sensor_fetch_when_cache_is_unavailable(client, mon
     monkeypatch.setattr(server, "market_snapshot", None)
     monkeypatch.setattr(server, "market_snapshot_error", "source unavailable")
     before = server.log_buffer.snapshot()["latest_id"]
-    response = client.get("/api/market", headers={"User-Agent": "PySmartHome-PC/4.9.0 ESP32-market-client"})
+    response = client.get("/api/market", headers={"User-Agent": "PySmartHome-PC/5.0.0 ESP32-market-client"})
     assert response.status_code == 503
     assert server.runtime["market_sensor_failures"] >= 1
     entries = server.log_buffer.snapshot(after_id=before)["logs"]

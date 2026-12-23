@@ -15,6 +15,9 @@
     ['sky-cloud cloud-a', ''],
     ['sky-cloud cloud-b', ''],
     ['sky-haze', ''],
+    ['aurora-ribbon ribbon-a', ''],
+    ['aurora-ribbon ribbon-b', ''],
+    ['aurora-ribbon ribbon-c', ''],
   ];
   for (const [className] of elements) {
     const layer = document.createElement('div');
@@ -36,6 +39,29 @@
 
   updateSkyPeriod();
   window.setInterval(updateSkyPeriod, 10 * 60 * 1000);
+
+  // ReactBits-inspired spotlight tracking, implemented without a React runtime.
+  // One animation-frame update at most; disabled for reduced-motion preferences.
+  const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  if (!reducedMotion && !('ontouchstart' in window)) {
+    let pendingFrame = 0;
+    document.addEventListener('pointermove', (event) => {
+      if (pendingFrame) return;
+      pendingFrame = window.requestAnimationFrame(() => {
+        pendingFrame = 0;
+        const x = Math.round((event.clientX / Math.max(1, window.innerWidth)) * 100);
+        const y = Math.round((event.clientY / Math.max(1, window.innerHeight)) * 100);
+        root.style.setProperty('--pointer-x', `${x}%`);
+        root.style.setProperty('--pointer-y', `${y}%`);
+        const panel = event.target?.closest?.('.glass-panel, .hero-card, .quick-status');
+        if (panel) {
+          const rect = panel.getBoundingClientRect();
+          panel.style.setProperty('--mouse-x', `${Math.round(((event.clientX - rect.left) / Math.max(1, rect.width)) * 100)}%`);
+          panel.style.setProperty('--mouse-y', `${Math.round(((event.clientY - rect.top) / Math.max(1, rect.height)) * 100)}%`);
+        }
+      });
+    }, { passive: true });
+  }
   document.addEventListener('visibilitychange', () => {
     root.classList.toggle('page-hidden', document.hidden);
     if (!document.hidden) updateSkyPeriod();

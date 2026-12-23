@@ -76,17 +76,17 @@ The project intentionally separates sensor firmware from the dashboard and serve
 - **Static-site compatible:** the public dashboard reads committed files and does not need a GitHub token in browser code.
 - **Extendable:** the JSON sensor endpoint is intentionally simple and the API/data formats are documented.
 
-## Latest runtime update (4.9.0)
+## Latest runtime update (5.0.0)
 
-- The live server console is intentionally concise after startup: it keeps the 10-second sensor readings, one result per five-minute GitHub sync, market refresh values, and the price-delivery result for each ESP32. Internal Git API preparation, mirror parsing details, reconciliation progress, and stack traces are not printed as routine events.
-- The Operations dashboard has a component-by-component health panel. On the local PC it reports each sensor's last sample, sensor latency and failures; PC-to-GitHub sync attempt/result and transaction counts; weekly history audit; local disk/storage; each market mirror; PySmartHome market snapshot/cache; GitHub Actions' last run and failed step; and the last price response received by each ESP32 with values and timestamps.
-- GitHub Pages exposes public evidence only: published sensor freshness, the last published PC-to-repository sync summary, all market JSON artifact consistency, source timestamp freshness, and the latest public GitHub Actions run. Private LAN delivery and live PC cache state are explicitly marked as not observable from static Pages.
-- A valid price document with an old ArzPulse `source_timestamp` is no longer treated as a failed download. If no fresher mirror is available, the PC caches and serves the last known USD and 18K gold values with a stale marker and HTTP 200; it does not pretend the prices are fresh. A malformed/unreachable source remains a true fetch failure and its detailed cause appears in the health panel.
-- The scheduled GitHub market workflow still refuses to publish upstream-stale prices as fresh. When ArzPulse has not updated, its Action can fail while the old committed values remain available and visibly marked stale. The Pages health panel separately shows ArzPulse freshness, repository-file consistency, and the Action result so the failing layer can be identified.
-- The market health diagnostics inspect `market/esp32.json`, `market/status.json`, `market/currencies/usd.json`, and `market/metals/gold_18k_1g.json` and compare values/timestamps instead of relying on the compact file alone.
-- Existing 10-second sensor collection, five-minute active-day GitHub sync, and seven-day full history reconciliation remain unchanged. The update overlay does not include local `data/`, `.env`, or `config.txt` files.
+- **Live readings and history are separate sources.** Temperature and humidity cards use only the latest validated `/api/dashboard` sample (or the published `status.json` snapshot on Pages). CSV history now feeds the chart, daily min/max and average only; an older CSV row can no longer overwrite the live Room 2 value.
+- **Board identity is enforced.** The PC expects `esp32_hub` from Room 1 and `esp32_s3` from Room 2. A response from the wrong board, a missing identity, an invalid reading, or a firmware sample older than 30 seconds is rejected before it can enter that room's state or CSV.
+- **A storage failure no longer fakes a sensor outage.** A valid live measurement remains visible when disk/CSV archival fails. The card and Operations panel mark it as not archived and expose the storage warning; sensor health and data-storage health remain distinct.
+- **Timestamped operations use trusted network time.** The PC establishes UTC from a quorum of at least two agreeing HTTPS `Date` headers, then advances the time with a monotonic clock. Windows clock edits, timezone changes, or an NTP correction during a run cannot shift recorded timestamps backwards. A cold start without a trusted time quorum still displays live sensor values, but pauses CSV writes, timestamped GitHub publishing, market freshness decisions, and date-based audits until time is verified. A verified anchor can be held for up to 24 hours during a temporary outage.
+- **Weekly source audit is read-only.** Every seven days the PC compares the eligible local source tree against the configured GitHub branch using Git blob hashes. It reports missing, modified, and local-only files; it never auto-overwrites project code. Runtime `data/`, local tokens, `.env` secrets, caches, logs, and build folders are excluded. The existing weekly data reconciliation/audit remains a separate operation.
+- **React Bits-inspired presentation without a framework migration.** The app remains vanilla JavaScript/CSS so the Python desktop wrapper and static GitHub Pages deployment keep working. The refreshed UI adds animated aurora ribbons, pointer spotlight, refined glass surfaces, gradient accents, state-aware chips, smoother transitions, focus states, and reduced-motion handling.
+- **Release archives are data-safe.** The upgrade ZIP excludes `data/`, `config.txt`, `.env`, logs, caches, and generated files. Existing local history and credentials must remain in place during an overlay upgrade.
 
-See [the Persian 4.9.0 upgrade guide](UPDATE_4.9.0_FA.md) for safe upgrade steps.
+See [the Persian 5.0.0 upgrade guide](UPDATE_5.0.0_FA.md) for safe upgrade steps and the trusted-clock limitation.
 
 ## Capabilities
 
@@ -98,11 +98,11 @@ See [the Persian 4.9.0 upgrade guide](UPDATE_4.9.0_FA.md) for safe upgrade steps
 - Uses a compact four-card layout on the 128×64 display; the 128×32 display scrolls a boxed market ticker so neither full price is permanently truncated.
 - Retains the last validated market snapshot in memory and on disk across service restarts, uses primary/fallback GitHub origins with bounded retry backoff, and marks old/source-stale values with a `~` indicator.
 - Reads JSON from each node's `GET /api/status` endpoint.
-- Accepts the firmware's `temp` key and the clearer `temperature` alias, alongside `humidity`.
-- Records timestamped measurements to per-node, per-day CSV files.
+- Accepts the firmware's `temp` key and the clearer `temperature` alias, alongside `humidity`; validates the expected board identity and firmware-side sample age.
+- Records timestamped measurements to per-node, per-day CSV files only while trusted network time is available; live values remain visible during a clock or storage fault.
 - Tracks online/offline status, last successful sample, response latency, sample count, consecutive failures, and temperature thresholds.
 - Validates readings before storage (finite numeric values and sensible temperature/humidity ranges).
-- Uses request timeouts; failed nodes do not stop polling the other node.
+- Uses request timeouts; failed nodes do not stop polling the other node. Sensor polling, CSV archival, and timestamp trust are monitored independently.
 
 ### Resilient local ↔ GitHub data recovery
 
