@@ -1,45 +1,45 @@
 {
   "clock": {
-    "age_seconds": 192.5,
+    "age_seconds": 189.5,
     "error": null,
-    "last_sync_at": "2026-12-24T23:55:03.734129Z",
+    "last_sync_at": "2026-12-25T00:00:06.763666Z",
     "max_holdover_seconds": 86400,
     "required_sources": 2,
-    "round_trip_ms": 2382.5,
-    "server_time_utc": "2026-12-24T23:58:16.253Z",
+    "round_trip_ms": 2228.2,
+    "server_time_utc": "2026-12-25T00:03:16.257Z",
     "source": "HTTPS Date quorum",
     "sources": [
       "www.google.com",
       "www.cloudflare.com"
     ],
     "state": "synchronized",
-    "sync_count": 41,
+    "sync_count": 42,
     "trusted": true
   },
-  "generated_at": "2026-12-24T23:58:41Z",
+  "generated_at": "2026-12-25T00:03:23Z",
   "nodes": {
     "esp32_1": {
       "consecutive_failures": 0,
-      "humidity": 18.4,
+      "humidity": 18.3,
       "last_sample_archived": true,
-      "last_seen": "2026-12-25T03:28:15+03:30",
-      "latency_ms": 17,
+      "last_seen": "2026-12-25T03:33:15+03:30",
+      "latency_ms": 16,
       "name": "Room 1 • Hub",
       "node_id": "esp32_hub",
       "online": true,
-      "samples": 1347,
+      "samples": 1377,
       "temperature": 25.5
     },
     "esp32_s3": {
       "consecutive_failures": 0,
-      "humidity": 17.5,
+      "humidity": 17.4,
       "last_sample_archived": true,
-      "last_seen": "2026-12-25T03:28:15+03:30",
-      "latency_ms": 16,
+      "last_seen": "2026-12-25T03:33:15+03:30",
+      "latency_ms": 15,
       "name": "Room 2 • Sensor S3",
       "node_id": "esp32_s3",
       "online": true,
-      "samples": 1347,
+      "samples": 1377,
       "temperature": 25.3
     }
   },
@@ -48,15 +48,15 @@
     "active_day": "2026-12-25",
     "active_day_files": {
       "esp32_1_2026-12-25.csv": {
-        "rows": 1186,
-        "sha256": "2cf9f418d43acc5dcc5fcc0ec2fd4e1a30c064d61e1daa14add1e670763837bb",
-        "size_bytes": 24932,
+        "rows": 1214,
+        "sha256": "08db9aee5dc22a56465f3b9174d843be3e0ff5cdee5802240d382db183a00681",
+        "size_bytes": 25520,
         "valid": true
       },
       "esp32_s3_2026-12-25.csv": {
-        "rows": 1186,
-        "sha256": "7d90fd1ac02b0ca26e212e371a1509cf0989837080bdcceb4a9b05dbdb5e0d4d",
-        "size_bytes": 24932,
+        "rows": 1214,
+        "sha256": "793bb849aa9381465b3908d27c75653558f26230196754ca99ddf135ddb69dc8",
+        "size_bytes": 25520,
         "valid": true
       }
     },
@@ -76,17 +76,17 @@
     },
     "last_data_sync_complete": true,
     "last_full_audit_at": "2026-12-23T21:56:21Z",
-    "last_poll": "2026-12-25T03:28:15+03:30",
-    "last_publish": "2026-12-25T03:23:53+03:30",
-    "last_snapshot_published_at": "2026-12-24T23:58:41Z",
-    "last_successful_sync_at": "2026-12-24T23:58:41Z",
-    "last_sync_attempt_at": "2026-12-24T23:58:16Z",
-    "last_sync_duration_seconds": 37.28,
+    "last_poll": "2026-12-25T03:33:15+03:30",
+    "last_publish": "2026-12-25T03:28:59+03:30",
+    "last_snapshot_published_at": "2026-12-25T00:03:23Z",
+    "last_successful_sync_at": "2026-12-25T00:03:23Z",
+    "last_sync_attempt_at": "2026-12-25T00:03:16Z",
+    "last_sync_duration_seconds": 43.51,
     "last_sync_error": null,
     "last_sync_result": {
       "baseline_reconciled": 0,
-      "commit_sha": "c3ecaa59ebde2f70e2bfa8b35872eb89fc9fc4a6",
-      "completed_at": "2026-12-25T03:23:53+03:30",
+      "commit_sha": "8fd15dd22ed6e00bf667571bb7993518f6b131a5",
+      "completed_at": "2026-12-25T03:28:59+03:30",
       "downloaded": 0,
       "full_audit": false,
       "merged": 3,
@@ -109,12 +109,12 @@
     },
     "missing_required_files": [],
     "poll_interval_seconds": 10,
-    "publish_attempt_at": "2026-12-24T23:58:41Z",
+    "publish_attempt_at": "2026-12-25T00:03:23Z",
     "publish_interval_seconds": 300,
     "publish_ok": true,
-    "snapshot_created_at": "2026-12-24T23:58:41Z",
+    "snapshot_created_at": "2026-12-25T00:03:23Z",
     "sync_in_progress": false,
-    "uptime_seconds": 14120
+    "uptime_seconds": 14420
   },
   "thresholds": {
     "temperature_alert_c": 35.0
