@@ -1,12 +1,12 @@
 {
   "clock": {
-    "age_seconds": 222.6,
+    "age_seconds": 220.4,
     "error": null,
-    "last_sync_at": "2026-12-26T00:51:17.063684Z",
+    "last_sync_at": "2026-12-26T00:56:19.261808Z",
     "max_holdover_seconds": 86400,
     "required_sources": 2,
-    "round_trip_ms": 435.4,
-    "server_time_utc": "2026-12-26T00:54:59.694Z",
+    "round_trip_ms": 419.9,
+    "server_time_utc": "2026-12-26T00:59:59.695Z",
     "source": "HTTPS Date quorum",
     "sources": [
       "api.github.com",
@@ -14,33 +14,33 @@
       "www.google.com"
     ],
     "state": "synchronized",
-    "sync_count": 180,
+    "sync_count": 181,
     "trusted": true
   },
-  "generated_at": "2026-12-26T00:55:06Z",
+  "generated_at": "2026-12-26T01:00:07Z",
   "nodes": {
     "esp32_1": {
       "consecutive_failures": 0,
-      "humidity": 25.5,
+      "humidity": 25.6,
       "last_sample_archived": true,
-      "last_seen": "2026-12-26T04:24:57+03:30",
-      "latency_ms": 26,
+      "last_seen": "2026-12-26T04:29:57+03:30",
+      "latency_ms": 46,
       "name": "Room 1 • Hub",
       "node_id": "esp32_hub",
       "online": true,
-      "samples": 5507,
+      "samples": 5537,
       "temperature": 22.6
     },
     "esp32_s3": {
       "consecutive_failures": 0,
       "humidity": 15.2,
       "last_sample_archived": true,
-      "last_seen": "2026-12-26T04:24:57+03:30",
-      "latency_ms": 14,
+      "last_seen": "2026-12-26T04:29:57+03:30",
+      "latency_ms": 13,
       "name": "Room 2 • Sensor S3",
       "node_id": "esp32_s3",
       "online": true,
-      "samples": 5523,
+      "samples": 5553,
       "temperature": 26.7
     }
   },
@@ -49,15 +49,15 @@
     "active_day": "2026-12-26",
     "active_day_files": {
       "esp32_1_2026-12-26.csv": {
-        "rows": 1590,
-        "sha256": "c7e473541454294622a666d3e2676db93e9f81f00dbee025aa194c22a05e73db",
-        "size_bytes": 33416,
+        "rows": 1620,
+        "sha256": "b4c95b07c111f10e22dfbbf8f8df4e6a221af6b913579147338397d3c31b888a",
+        "size_bytes": 34046,
         "valid": true
       },
       "esp32_s3_2026-12-26.csv": {
-        "rows": 1590,
-        "sha256": "4cdcd9fac30c31dd8be6cdea9a363c65f0a34aa3983a1e283b2cc13e30b8c2f9",
-        "size_bytes": 33416,
+        "rows": 1620,
+        "sha256": "f61fc4f80267006ac42e5ddb2428cc87464d51e4a9d32d827a1996de5c60def6",
+        "size_bytes": 34046,
         "valid": true
       }
     },
@@ -77,17 +77,17 @@
     },
     "last_data_sync_complete": true,
     "last_full_audit_at": "2026-12-23T21:56:21Z",
-    "last_poll": "2026-12-26T04:24:57+03:30",
-    "last_publish": "2026-12-26T04:20:14+03:30",
-    "last_snapshot_published_at": "2026-12-26T00:55:06Z",
-    "last_successful_sync_at": "2026-12-26T00:55:06Z",
-    "last_sync_attempt_at": "2026-12-26T00:54:59Z",
-    "last_sync_duration_seconds": 14.56,
+    "last_poll": "2026-12-26T04:29:57+03:30",
+    "last_publish": "2026-12-26T04:25:13+03:30",
+    "last_snapshot_published_at": "2026-12-26T01:00:07Z",
+    "last_successful_sync_at": "2026-12-26T01:00:07Z",
+    "last_sync_attempt_at": "2026-12-26T00:59:59Z",
+    "last_sync_duration_seconds": 13.87,
     "last_sync_error": null,
     "last_sync_result": {
       "baseline_reconciled": 0,
-      "commit_sha": "895f58572e88d782cf5e6a6889133178135f4fef",
-      "completed_at": "2026-12-26T04:20:14+03:30",
+      "commit_sha": "cd11cd09962e4e572aa14dd946889be1089cd9fe",
+      "completed_at": "2026-12-26T04:25:13+03:30",
       "downloaded": 0,
       "full_audit": false,
       "merged": 3,
@@ -110,12 +110,12 @@
     },
     "missing_required_files": [],
     "poll_interval_seconds": 10,
-    "publish_attempt_at": "2026-12-26T00:55:06Z",
+    "publish_attempt_at": "2026-12-26T01:00:07Z",
     "publish_interval_seconds": 300,
     "publish_ok": true,
-    "snapshot_created_at": "2026-12-26T00:55:06Z",
+    "snapshot_created_at": "2026-12-26T01:00:07Z",
     "sync_in_progress": false,
-    "uptime_seconds": 55221
+    "uptime_seconds": 55521
   },
   "thresholds": {
     "temperature_alert_c": 35.0
