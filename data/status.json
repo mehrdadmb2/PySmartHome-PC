@@ -1,12 +1,12 @@
 {
   "clock": {
-    "age_seconds": 152.9,
+    "age_seconds": 150.7,
     "error": null,
-    "last_sync_at": "2026-12-26T22:04:54.884064Z",
+    "last_sync_at": "2026-12-26T22:09:57.081451Z",
     "max_holdover_seconds": 86400,
     "required_sources": 2,
-    "round_trip_ms": 1262.0,
-    "server_time_utc": "2026-12-26T22:07:27.761Z",
+    "round_trip_ms": 439.2,
+    "server_time_utc": "2026-12-26T22:12:27.765Z",
     "source": "HTTPS Date quorum",
     "sources": [
       "api.github.com",
@@ -14,33 +14,33 @@
       "www.cloudflare.com"
     ],
     "state": "synchronized",
-    "sync_count": 84,
+    "sync_count": 85,
     "trusted": true
   },
-  "generated_at": "2026-12-26T22:07:34Z",
+  "generated_at": "2026-12-26T22:12:34Z",
   "nodes": {
     "esp32_1": {
       "consecutive_failures": 0,
-      "humidity": 27.9,
+      "humidity": 27.2,
       "last_sample_archived": true,
-      "last_seen": "2026-12-27T01:37:26+03:30",
-      "latency_ms": 39,
+      "last_seen": "2026-12-27T01:42:26+03:30",
+      "latency_ms": 17,
       "name": "Room 1 • Hub",
       "node_id": "esp32_hub",
       "online": true,
-      "samples": 2635,
+      "samples": 2665,
       "temperature": 23.1
     },
     "esp32_s3": {
       "consecutive_failures": 0,
-      "humidity": 15.7,
+      "humidity": 15.6,
       "last_sample_archived": true,
-      "last_seen": "2026-12-27T01:37:26+03:30",
-      "latency_ms": 18,
+      "last_seen": "2026-12-27T01:42:26+03:30",
+      "latency_ms": 16,
       "name": "Room 2 • Sensor S3",
       "node_id": "esp32_s3",
       "online": true,
-      "samples": 2561,
+      "samples": 2591,
       "temperature": 27.9
     }
   },
@@ -49,15 +49,15 @@
     "active_day": "2026-12-27",
     "active_day_files": {
       "esp32_1_2026-12-27.csv": {
-        "rows": 585,
-        "sha256": "edabfd6a70d802d4405cba6bf93de25e263f858189b98a2d94c6af81e10becca",
-        "size_bytes": 12311,
+        "rows": 615,
+        "sha256": "4b8a17372b07c06d513a174abf37e47c5c4b9ca4baeda90cb736344b32b026ac",
+        "size_bytes": 12941,
         "valid": true
       },
       "esp32_s3_2026-12-27.csv": {
-        "rows": 585,
-        "sha256": "8f18019648adaf0b06fff225b051d161a62be9d39c7f68301a055d1c304c8fe3",
-        "size_bytes": 12311,
+        "rows": 615,
+        "sha256": "3c9cf81e4c0f68293a0653d9f29c14ed63a668aa77065f9065f48c23cba809dd",
+        "size_bytes": 12941,
         "valid": true
       }
     },
@@ -77,17 +77,17 @@
     },
     "last_data_sync_complete": true,
     "last_full_audit_at": "2026-12-23T21:56:21Z",
-    "last_poll": "2026-12-27T01:37:26+03:30",
-    "last_publish": "2026-12-27T01:33:10+03:30",
-    "last_snapshot_published_at": "2026-12-26T22:07:34Z",
-    "last_successful_sync_at": "2026-12-26T22:07:34Z",
-    "last_sync_attempt_at": "2026-12-26T22:07:27Z",
-    "last_sync_duration_seconds": 43.11,
+    "last_poll": "2026-12-27T01:42:26+03:30",
+    "last_publish": "2026-12-27T01:37:40+03:30",
+    "last_snapshot_published_at": "2026-12-26T22:12:34Z",
+    "last_successful_sync_at": "2026-12-26T22:12:34Z",
+    "last_sync_attempt_at": "2026-12-26T22:12:27Z",
+    "last_sync_duration_seconds": 12.72,
     "last_sync_error": null,
     "last_sync_result": {
       "baseline_reconciled": 0,
-      "commit_sha": "135c29927f4a4080c0f325b04086dda4b497907d",
-      "completed_at": "2026-12-27T01:33:10+03:30",
+      "commit_sha": "ebdf8e6a0f2db05a85d560c011df70bd8233e32e",
+      "completed_at": "2026-12-27T01:37:40+03:30",
       "downloaded": 0,
       "full_audit": false,
       "merged": 3,
@@ -110,12 +110,12 @@
     },
     "missing_required_files": [],
     "poll_interval_seconds": 10,
-    "publish_attempt_at": "2026-12-26T22:07:34Z",
+    "publish_attempt_at": "2026-12-26T22:12:34Z",
     "publish_interval_seconds": 300,
     "publish_ok": true,
-    "snapshot_created_at": "2026-12-26T22:07:34Z",
+    "snapshot_created_at": "2026-12-26T22:12:34Z",
     "sync_in_progress": false,
-    "uptime_seconds": 26420
+    "uptime_seconds": 26720
   },
   "thresholds": {
     "temperature_alert_c": 35.0
