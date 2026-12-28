@@ -1,27 +1,27 @@
 {
   "clock": {
-    "age_seconds": 63.5,
+    "age_seconds": 62.7,
     "error": null,
-    "last_sync_at": "2026-12-28T07:53:18.774139Z",
+    "last_sync_at": "2026-12-28T07:58:19.505446Z",
     "max_holdover_seconds": 86400,
     "required_sources": 2,
-    "round_trip_ms": 612.8,
-    "server_time_utc": "2026-12-28T07:54:22.310Z",
+    "round_trip_ms": 526.3,
+    "server_time_utc": "2026-12-28T07:59:22.250Z",
     "source": "HTTPS Date quorum",
     "sources": [
       "api.github.com",
-      "www.google.com",
       "www.cloudflare.com",
+      "www.google.com",
       "www.microsoft.com"
     ],
     "state": "synchronized",
-    "sync_count": 177,
+    "sync_count": 178,
     "trusted": true
   },
-  "generated_at": "2026-12-28T07:54:29Z",
+  "generated_at": "2026-12-28T07:59:29Z",
   "nodes": {
     "esp32_1": {
-      "consecutive_failures": 500,
+      "consecutive_failures": 530,
       "humidity": 25.0,
       "last_sample_archived": true,
       "last_seen": "2026-12-28T10:00:50+03:30",
@@ -33,7 +33,7 @@
       "temperature": 27.4
     },
     "esp32_s3": {
-      "consecutive_failures": 500,
+      "consecutive_failures": 530,
       "humidity": 17.8,
       "last_sample_archived": true,
       "last_seen": "2026-12-28T10:00:50+03:30",
@@ -78,17 +78,17 @@
     },
     "last_data_sync_complete": true,
     "last_full_audit_at": "2026-12-23T21:56:21Z",
-    "last_poll": "2026-12-28T11:24:14+03:30",
-    "last_publish": "2026-12-28T11:19:33+03:30",
-    "last_snapshot_published_at": "2026-12-28T07:54:29Z",
-    "last_successful_sync_at": "2026-12-28T07:54:29Z",
-    "last_sync_attempt_at": "2026-12-28T07:54:22Z",
-    "last_sync_duration_seconds": 11.21,
+    "last_poll": "2026-12-28T11:29:14+03:30",
+    "last_publish": "2026-12-28T11:24:34+03:30",
+    "last_snapshot_published_at": "2026-12-28T07:59:29Z",
+    "last_successful_sync_at": "2026-12-28T07:59:29Z",
+    "last_sync_attempt_at": "2026-12-28T07:59:22Z",
+    "last_sync_duration_seconds": 12.45,
     "last_sync_error": null,
     "last_sync_result": {
       "baseline_reconciled": 0,
-      "commit_sha": "52df40724a60d153f87c786e8df5f1ba46348679",
-      "completed_at": "2026-12-28T11:19:33+03:30",
+      "commit_sha": "24fe9c4fd5ace75a9c83c2f8a3b3ce94df233052",
+      "completed_at": "2026-12-28T11:24:34+03:30",
       "downloaded": 0,
       "full_audit": false,
       "merged": 1,
@@ -109,12 +109,12 @@
     },
     "missing_required_files": [],
     "poll_interval_seconds": 10,
-    "publish_attempt_at": "2026-12-28T07:54:29Z",
+    "publish_attempt_at": "2026-12-28T07:59:29Z",
     "publish_interval_seconds": 300,
     "publish_ok": true,
-    "snapshot_created_at": "2026-12-28T07:54:29Z",
+    "snapshot_created_at": "2026-12-28T07:59:29Z",
     "sync_in_progress": false,
-    "uptime_seconds": 54021
+    "uptime_seconds": 54321
   },
   "thresholds": {
     "temperature_alert_c": 35.0
