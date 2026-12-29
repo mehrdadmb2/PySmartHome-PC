@@ -1,12 +1,12 @@
 {
   "clock": {
-    "age_seconds": 15.5,
+    "age_seconds": 16.1,
     "error": null,
-    "last_sync_at": "2026-12-29T15:38:42.467626Z",
+    "last_sync_at": "2026-12-29T15:43:44.792299Z",
     "max_holdover_seconds": 86400,
     "required_sources": 2,
-    "round_trip_ms": 988.1,
-    "server_time_utc": "2026-12-29T15:38:58.010Z",
+    "round_trip_ms": 660.2,
+    "server_time_utc": "2026-12-29T15:44:00.938Z",
     "source": "HTTPS Date quorum",
     "sources": [
       "api.github.com",
@@ -14,34 +14,34 @@
       "www.cloudflare.com"
     ],
     "state": "synchronized",
-    "sync_count": 2,
+    "sync_count": 3,
     "trusted": true
   },
-  "generated_at": "2026-12-29T15:39:07Z",
+  "generated_at": "2026-12-29T15:44:15Z",
   "nodes": {
     "esp32_1": {
       "consecutive_failures": 0,
-      "humidity": 34.5,
+      "humidity": 34.9,
       "last_sample_archived": true,
-      "last_seen": "2026-12-29T19:08:57+03:30",
-      "latency_ms": 21,
+      "last_seen": "2026-12-29T19:13:57+03:30",
+      "latency_ms": 19,
       "name": "Room 1 • Hub",
       "node_id": "esp32_hub",
       "online": true,
-      "samples": 33,
-      "temperature": 25.4
+      "samples": 63,
+      "temperature": 25.3
     },
     "esp32_s3": {
-      "consecutive_failures": 32,
-      "humidity": null,
-      "last_sample_archived": false,
-      "last_seen": null,
-      "latency_ms": null,
+      "consecutive_failures": 0,
+      "humidity": 27.9,
+      "last_sample_archived": true,
+      "last_seen": "2026-12-29T19:13:57+03:30",
+      "latency_ms": 15,
       "name": "Room 2 • Sensor S3",
       "node_id": "esp32_s3",
-      "online": false,
-      "samples": 0,
-      "temperature": null
+      "online": true,
+      "samples": 8,
+      "temperature": 27.2
     }
   },
   "schema_version": 6,
@@ -49,15 +49,15 @@
     "active_day": "2026-12-29",
     "active_day_files": {
       "esp32_1_2026-12-29.csv": {
-        "rows": 4366,
-        "sha256": "4d902965a5f75b2c2ab5442948849c73468a4112a72dbb2f5323cf4f455b80e2",
-        "size_bytes": 91712,
+        "rows": 4397,
+        "sha256": "9f3b5c1b18a9e392a91a536d1b24deb19fdb73a896a2d13ad2cd43b6cf56c2f9",
+        "size_bytes": 92363,
         "valid": true
       },
       "esp32_s3_2026-12-29.csv": {
-        "rows": 4325,
-        "sha256": "d8877fd41c9d58370e2c5dcffaf666105a7eaf7db526224575b0f2039d7d3012",
-        "size_bytes": 90851,
+        "rows": 4334,
+        "sha256": "6669549fb36a047657c29280434a29cae4dcef380b4614312db99cf0c624fe66",
+        "size_bytes": 91040,
         "valid": true
       }
     },
@@ -77,17 +77,17 @@
     },
     "last_data_sync_complete": true,
     "last_full_audit_at": "2026-12-23T21:56:21Z",
-    "last_poll": "2026-12-29T19:08:51+03:30",
-    "last_publish": "2026-12-29T19:05:16+03:30",
-    "last_snapshot_published_at": "2026-12-29T15:39:07Z",
-    "last_successful_sync_at": "2026-12-29T15:39:07Z",
-    "last_sync_attempt_at": "2026-12-29T15:38:58Z",
-    "last_sync_duration_seconds": 79.68,
+    "last_poll": "2026-12-29T19:13:58+03:30",
+    "last_publish": "2026-12-29T19:09:15+03:30",
+    "last_snapshot_published_at": "2026-12-29T15:44:15Z",
+    "last_successful_sync_at": "2026-12-29T15:44:15Z",
+    "last_sync_attempt_at": "2026-12-29T15:44:01Z",
+    "last_sync_duration_seconds": 17.66,
     "last_sync_error": null,
     "last_sync_result": {
       "baseline_reconciled": 0,
-      "commit_sha": "fa0ecf199cc3cca057dfb34358cc88f128f96483",
-      "completed_at": "2026-12-29T19:05:16+03:30",
+      "commit_sha": "af5ef2def1937049d29c28d48adbb8fead102bfe",
+      "completed_at": "2026-12-29T19:09:15+03:30",
       "downloaded": 0,
       "full_audit": false,
       "merged": 2,
@@ -109,12 +109,12 @@
     },
     "missing_required_files": [],
     "poll_interval_seconds": 10,
-    "publish_attempt_at": "2026-12-29T15:39:07Z",
+    "publish_attempt_at": "2026-12-29T15:44:15Z",
     "publish_interval_seconds": 300,
     "publish_ok": true,
-    "snapshot_created_at": "2026-12-29T15:39:07Z",
+    "snapshot_created_at": "2026-12-29T15:44:15Z",
     "sync_in_progress": false,
-    "uptime_seconds": 320
+    "uptime_seconds": 623
   },
   "thresholds": {
     "temperature_alert_c": 35.0
