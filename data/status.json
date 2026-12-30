@@ -1,12 +1,12 @@
 {
   "clock": {
-    "age_seconds": 13.3,
+    "age_seconds": 12.6,
     "error": null,
-    "last_sync_at": "2026-12-30T04:58:47.877006Z",
+    "last_sync_at": "2026-12-30T05:03:48.588754Z",
     "max_holdover_seconds": 86400,
     "required_sources": 2,
-    "round_trip_ms": 508.2,
-    "server_time_utc": "2026-12-30T04:59:01.174Z",
+    "round_trip_ms": 596.3,
+    "server_time_utc": "2026-12-30T05:04:01.186Z",
     "source": "HTTPS Date quorum",
     "sources": [
       "api.github.com",
@@ -15,33 +15,33 @@
       "www.microsoft.com"
     ],
     "state": "synchronized",
-    "sync_count": 161,
+    "sync_count": 162,
     "trusted": true
   },
-  "generated_at": "2026-12-30T04:59:08Z",
+  "generated_at": "2026-12-30T05:04:10Z",
   "nodes": {
     "esp32_1": {
       "consecutive_failures": 0,
       "humidity": 28.1,
       "last_sample_archived": true,
-      "last_seen": "2026-12-30T08:28:59+03:30",
-      "latency_ms": 22,
+      "last_seen": "2026-12-30T08:33:59+03:30",
+      "latency_ms": 20,
       "name": "Room 1 • Hub",
       "node_id": "esp32_hub",
       "online": true,
-      "samples": 4820,
+      "samples": 4850,
       "temperature": 29.1
     },
     "esp32_s3": {
       "consecutive_failures": 0,
-      "humidity": 23.8,
+      "humidity": 24.1,
       "last_sample_archived": true,
-      "last_seen": "2026-12-30T08:28:59+03:30",
-      "latency_ms": 13,
+      "last_seen": "2026-12-30T08:33:59+03:30",
+      "latency_ms": 14,
       "name": "Room 2 • Sensor S3",
       "node_id": "esp32_s3",
       "online": true,
-      "samples": 4765,
+      "samples": 4795,
       "temperature": 29.8
     }
   },
@@ -50,15 +50,15 @@
     "active_day": "2026-12-30",
     "active_day_files": {
       "esp32_1_2026-12-30.csv": {
-        "rows": 3047,
-        "sha256": "a1149635423d9b4279a17ee9cd9665723b87938e2168114add56f1cae0794ca3",
-        "size_bytes": 64013,
+        "rows": 3078,
+        "sha256": "a828f89bd987adb23b7d50be7ae59f2675f908a8fd525aedc1cffbad740ebba2",
+        "size_bytes": 64665,
         "valid": true
       },
       "esp32_s3_2026-12-30.csv": {
-        "rows": 3047,
-        "sha256": "3d74a8f94a3c07cc3ad063da4f3f94de5ed8e750d894db451e18e316b4ef2979",
-        "size_bytes": 64013,
+        "rows": 3078,
+        "sha256": "24e517be36e77f257934007c16d70207777b0ec7e252da816e04a2c5a747e1f4",
+        "size_bytes": 64664,
         "valid": true
       }
     },
@@ -78,17 +78,17 @@
     },
     "last_data_sync_complete": true,
     "last_full_audit_at": "2026-12-23T21:56:21Z",
-    "last_poll": "2026-12-30T08:28:59+03:30",
-    "last_publish": "2026-12-30T08:24:16+03:30",
-    "last_snapshot_published_at": "2026-12-30T04:59:08Z",
-    "last_successful_sync_at": "2026-12-30T04:59:08Z",
-    "last_sync_attempt_at": "2026-12-30T04:59:01Z",
-    "last_sync_duration_seconds": 15.49,
+    "last_poll": "2026-12-30T08:33:59+03:30",
+    "last_publish": "2026-12-30T08:29:16+03:30",
+    "last_snapshot_published_at": "2026-12-30T05:04:10Z",
+    "last_successful_sync_at": "2026-12-30T05:04:10Z",
+    "last_sync_attempt_at": "2026-12-30T05:04:01Z",
+    "last_sync_duration_seconds": 15.65,
     "last_sync_error": null,
     "last_sync_result": {
       "baseline_reconciled": 0,
-      "commit_sha": "459f398e56772ea9889056b21b6bb2f29cff72b5",
-      "completed_at": "2026-12-30T08:24:16+03:30",
+      "commit_sha": "228c90797b74030ca261a897afa4920a703cbd23",
+      "completed_at": "2026-12-30T08:29:16+03:30",
       "downloaded": 0,
       "full_audit": false,
       "merged": 3,
@@ -111,12 +111,12 @@
     },
     "missing_required_files": [],
     "poll_interval_seconds": 10,
-    "publish_attempt_at": "2026-12-30T04:59:08Z",
+    "publish_attempt_at": "2026-12-30T05:04:10Z",
     "publish_interval_seconds": 300,
     "publish_ok": true,
-    "snapshot_created_at": "2026-12-30T04:59:08Z",
+    "snapshot_created_at": "2026-12-30T05:04:10Z",
     "sync_in_progress": false,
-    "uptime_seconds": 48321
+    "uptime_seconds": 48621
   },
   "thresholds": {
     "temperature_alert_c": 35.0
