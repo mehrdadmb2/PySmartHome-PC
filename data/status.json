@@ -1,47 +1,46 @@
 {
   "clock": {
-    "age_seconds": 11.3,
+    "age_seconds": 10.7,
     "error": null,
-    "last_sync_at": "2026-12-30T05:13:49.941912Z",
+    "last_sync_at": "2026-12-30T05:18:50.587056Z",
     "max_holdover_seconds": 86400,
     "required_sources": 2,
-    "round_trip_ms": 483.6,
-    "server_time_utc": "2026-12-30T05:14:01.198Z",
+    "round_trip_ms": 523.6,
+    "server_time_utc": "2026-12-30T05:19:01.240Z",
     "source": "HTTPS Date quorum",
     "sources": [
-      "api.github.com",
       "www.google.com",
       "www.cloudflare.com",
       "www.microsoft.com"
     ],
     "state": "synchronized",
-    "sync_count": 164,
+    "sync_count": 165,
     "trusted": true
   },
-  "generated_at": "2026-12-30T05:14:09Z",
+  "generated_at": "2026-12-30T05:19:09Z",
   "nodes": {
     "esp32_1": {
       "consecutive_failures": 0,
       "humidity": 28.1,
       "last_sample_archived": true,
-      "last_seen": "2026-12-30T08:43:59+03:30",
+      "last_seen": "2026-12-30T08:48:59+03:30",
       "latency_ms": 17,
       "name": "Room 1 • Hub",
       "node_id": "esp32_hub",
       "online": true,
-      "samples": 4910,
-      "temperature": 29.2
+      "samples": 4940,
+      "temperature": 29.1
     },
     "esp32_s3": {
       "consecutive_failures": 0,
       "humidity": 24.1,
       "last_sample_archived": true,
-      "last_seen": "2026-12-30T08:43:59+03:30",
-      "latency_ms": 14,
+      "last_seen": "2026-12-30T08:48:59+03:30",
+      "latency_ms": 16,
       "name": "Room 2 • Sensor S3",
       "node_id": "esp32_s3",
       "online": true,
-      "samples": 4855,
+      "samples": 4885,
       "temperature": 29.8
     }
   },
@@ -50,15 +49,15 @@
     "active_day": "2026-12-30",
     "active_day_files": {
       "esp32_1_2026-12-30.csv": {
-        "rows": 3137,
-        "sha256": "80b7ecc96bfdcc81900b52e8e7c9778ddff2f44ae7adbffb1e6f131cc99358cb",
-        "size_bytes": 65903,
+        "rows": 3167,
+        "sha256": "477c5155f989a1ee73755250d1c64e1934fe1d6a42b3c931a51f080d22cde38e",
+        "size_bytes": 66533,
         "valid": true
       },
       "esp32_s3_2026-12-30.csv": {
-        "rows": 3137,
-        "sha256": "34ac82553ac17286c247e4af1eb799e7715a8dd3fbb264ae62e7bef7c35e7e3a",
-        "size_bytes": 65903,
+        "rows": 3167,
+        "sha256": "4515f6b6cb0c06c565bd4f5f075f472308905ed480d280b5f4ac1f3c105d07b2",
+        "size_bytes": 66533,
         "valid": true
       }
     },
@@ -78,17 +77,17 @@
     },
     "last_data_sync_complete": true,
     "last_full_audit_at": "2026-12-23T21:56:21Z",
-    "last_poll": "2026-12-30T08:43:59+03:30",
-    "last_publish": "2026-12-30T08:39:16+03:30",
-    "last_snapshot_published_at": "2026-12-30T05:14:09Z",
-    "last_successful_sync_at": "2026-12-30T05:14:09Z",
-    "last_sync_attempt_at": "2026-12-30T05:14:01Z",
-    "last_sync_duration_seconds": 15.9,
+    "last_poll": "2026-12-30T08:48:59+03:30",
+    "last_publish": "2026-12-30T08:44:17+03:30",
+    "last_snapshot_published_at": "2026-12-30T05:19:09Z",
+    "last_successful_sync_at": "2026-12-30T05:19:09Z",
+    "last_sync_attempt_at": "2026-12-30T05:19:01Z",
+    "last_sync_duration_seconds": 16.17,
     "last_sync_error": null,
     "last_sync_result": {
       "baseline_reconciled": 0,
-      "commit_sha": "11a15fa04561c259a92ddb4d92f60dfa7385974c",
-      "completed_at": "2026-12-30T08:39:16+03:30",
+      "commit_sha": "77804e7e5df966dfdf75ff5bbd9f2350dfc31043",
+      "completed_at": "2026-12-30T08:44:17+03:30",
       "downloaded": 0,
       "full_audit": false,
       "merged": 3,
@@ -111,12 +110,12 @@
     },
     "missing_required_files": [],
     "poll_interval_seconds": 10,
-    "publish_attempt_at": "2026-12-30T05:14:09Z",
+    "publish_attempt_at": "2026-12-30T05:19:09Z",
     "publish_interval_seconds": 300,
     "publish_ok": true,
-    "snapshot_created_at": "2026-12-30T05:14:09Z",
+    "snapshot_created_at": "2026-12-30T05:19:09Z",
     "sync_in_progress": false,
-    "uptime_seconds": 49221
+    "uptime_seconds": 49521
   },
   "thresholds": {
     "temperature_alert_c": 35.0
